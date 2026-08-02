@@ -77,6 +77,10 @@ export default function App() {
   const [isUnpayModalOpen, setIsUnpayModalOpen] = useState(false);
   const [despesaToUnpay, setDespesaToUnpay] = useState(null);
 
+  const [isHistoryModalOpen, setIsHistoryModalOpen] = useState(false);
+  const [despesaHistory, setDespesaHistory] = useState(null);
+  const [pagamentosHistory, setPagamentosHistory] = useState([]);
+
   const [isNewReceitaModal, setIsNewReceitaModal] = useState(false);
   const [newReceitaForm, setNewReceitaForm] = useState({ nome: '', valor: '', data: new Date().toISOString().split('T')[0] });
 
@@ -99,13 +103,17 @@ export default function App() {
     fetch(`/api/dashboard/${filterMonth}`).then(res => res.json()).then(setDashboard).catch(console.error);
     fetch(`/api/despesas/${filterMonth}`).then(res => res.json()).then(data => {
       const sorted = [...data].sort((a, b) => {
-        if (a.status !== b.status) return a.status === 'pendente' ? -1 : 1;
-        if (a.status === 'pendente') return a.vencimento.localeCompare(b.vencimento);
+        const statusA = a.status === 'parcial' ? 'pendente' : a.status;
+        const statusB = b.status === 'parcial' ? 'pendente' : b.status;
+        
+        if (statusA !== statusB) return statusA === 'pendente' ? -1 : 1;
+        if (statusA === 'pendente') return a.vencimento.localeCompare(b.vencimento);
+        
         const dateA = a.data_pagamento || '1970-01-01T00:00:00';
         const dateB = b.data_pagamento || '1970-01-01T00:00:00';
         const cmp = dateB.localeCompare(dateA);
         if (cmp !== 0) return cmp;
-        return String(b.id).localeCompare(String(a.id)); // Desempate seguro para IDs que são string (ex: faturas)
+        return String(b.id).localeCompare(String(a.id));
       });
       setDespesas(sorted);
     }).catch(console.error);
@@ -143,7 +151,8 @@ export default function App() {
 
   const openPayModal = (despesa) => {
     setDespesaToPay(despesa);
-    setPayForm({ valor: despesa.valor, data_pagamento: new Date().toISOString().split('T')[0] });
+    const restante = Number(despesa.valor) - Number(despesa.valor_pago || 0);
+    setPayForm({ valor: restante > 0 ? restante.toFixed(2) : despesa.valor, data_pagamento: new Date().toISOString().split('T')[0] });
     setIsPayModalOpen(true);
   };
 
@@ -153,13 +162,40 @@ export default function App() {
     const currentTime = new Date().toISOString().split('T')[1];
     const fullPaymentDate = payForm.data_pagamento.includes('T') ? payForm.data_pagamento : `${payForm.data_pagamento}T${currentTime}`;
 
-    await fetch(`/api/despesas/${despesaToPay.id}`, {
-      method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ status: 'pago', valor: payForm.valor, data_pagamento: fullPaymentDate })
-    });
+    if (String(despesaToPay.id).startsWith('fatura-')) {
+      await fetch(`/api/despesas/${despesaToPay.id}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ status: 'pago', valor: payForm.valor, data_pagamento: fullPaymentDate })
+      });
+    } else {
+      await fetch(`/api/despesas/${despesaToPay.id}/pagamentos`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ valor: payForm.valor, data_pagamento: fullPaymentDate })
+      });
+    }
     setIsPayModalOpen(false);
     fetchData();
+  };
+
+  const openHistoryModal = async (despesa) => {
+    setDespesaHistory(despesa);
+    setIsHistoryModalOpen(true);
+    const res = await fetch(`/api/despesas/${despesa.id}/pagamentos`);
+    const data = await res.json();
+    setPagamentosHistory(data);
+  };
+
+  const deletePagamento = async (pagamentoId) => {
+    if (!window.confirm("Deseja deletar este pagamento parcial?")) return;
+    await fetch(`/api/despesas/pagamentos/${pagamentoId}`, { method: 'DELETE' });
+    
+    // Atualiza modal
+    const res = await fetch(`/api/despesas/${despesaHistory.id}/pagamentos`);
+    const data = await res.json();
+    setPagamentosHistory(data);
+    fetchData(); // Atualiza dashboard e lista
   };
 
   const togglePayableSelection = (id) => {
@@ -172,7 +208,7 @@ export default function App() {
 
   const handleSelectAllPayables = (e) => {
     if (e.target.checked) {
-      const pendingIds = despesas.filter(d => d.status === 'pendente').map(d => d.id);
+      const pendingIds = despesas.filter(d => d.status === 'pendente' || d.status === 'parcial').map(d => d.id);
       setSelectedPayables(pendingIds);
     } else {
       setSelectedPayables([]);
@@ -184,11 +220,21 @@ export default function App() {
     const promises = selectedPayables.map(id => {
       const despesa = despesas.find(d => d.id === id);
       if (!despesa) return Promise.resolve();
-      return fetch(`/api/despesas/${id}`, {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ status: 'pago', valor: despesa.valor, data_pagamento: new Date().toISOString().split('T')[0] })
-      });
+      
+      if (String(despesa.id).startsWith('fatura-')) {
+        return fetch(`/api/despesas/${id}`, {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ status: 'pago', valor: despesa.valor, data_pagamento: new Date().toISOString().split('T')[0] })
+        });
+      } else {
+        const restante = Number(despesa.valor) - Number(despesa.valor_pago || 0);
+        return fetch(`/api/despesas/${id}/pagamentos`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ valor: restante, data_pagamento: new Date().toISOString().split('T')[0] })
+        });
+      }
     });
     await Promise.all(promises);
     setSelectedPayables([]);
@@ -983,7 +1029,7 @@ export default function App() {
                   <div className="text-gray-800 flex items-center gap-4">
                     <div className="flex items-center gap-2">
                       <input type="checkbox" className="rounded border-gray-300 text-[#C87941] focus:ring-[#C87941] cursor-pointer"
-                             checked={despesas.filter(d => d.status === 'pendente').length > 0 && selectedPayables.length === despesas.filter(d => d.status === 'pendente').length}
+                             checked={despesas.filter(d => d.status === 'pendente' || d.status === 'parcial').length > 0 && selectedPayables.length === despesas.filter(d => d.status === 'pendente' || d.status === 'parcial').length}
                              onChange={handleSelectAllPayables} />
                       <span className="text-sm font-medium">Selecionar Tudo</span>
                     </div>
@@ -1016,6 +1062,10 @@ export default function App() {
                       String(d.categoria || '').toLowerCase().includes(String(searchQuery || '').toLowerCase())
                     ).map(d => {
                       const isPaid = d.status === 'pago';
+                      const isParcial = d.status === 'parcial';
+                      const restante = isParcial ? Number(d.valor) - Number(d.valor_pago || 0) : d.valor;
+                      const progresso = isParcial ? (Number(d.valor_pago || 0) / Number(d.valor)) * 100 : 0;
+                      
                       return (
                         <tr key={d.id} className={`border-b border-gray-50 hover:bg-gray-50/50 transition-colors ${isPaid ? 'opacity-50' : ''}`}>
                           <td className="py-4 px-6 text-center">
@@ -1033,7 +1083,10 @@ export default function App() {
                                   onChange={() => togglePayableSelection(d.id)}
                                 />
                               ) : (
-                                <button onClick={() => openPayModal(d)} className="bg-[#7A8B76] text-white text-[11px] px-3 py-1.5 rounded-sm font-medium hover:bg-[#687a64] transition-colors mx-auto block uppercase tracking-wide shadow-sm" title="Pagar Conta">Pagar</button>
+                                <div className="flex flex-col gap-1 items-center justify-center">
+                                  <button onClick={() => openPayModal(d)} className="bg-[#7A8B76] text-white text-[11px] px-3 py-1.5 rounded-sm font-medium hover:bg-[#687a64] transition-colors mx-auto block uppercase tracking-wide shadow-sm" title="Pagar Conta">Pagar</button>
+                                  {isParcial && <button onClick={() => openHistoryModal(d)} className="text-[9px] text-gray-500 hover:text-gray-700 underline font-medium">Histórico</button>}
+                                </div>
                               )
                             )}
                           </td>
@@ -1044,7 +1097,19 @@ export default function App() {
                               {d.categoria || 'Sem Categoria'}
                             </span>
                           </td>
-                          <td className={`py-4 px-6 text-right font-medium ${isPaid ? 'text-gray-400' : colors.negative}`}>{formatCurrency(d.valor)}</td>
+                          <td className={`py-4 px-6 text-right font-medium ${isPaid ? 'text-gray-400' : colors.negative}`}>
+                            {isParcial ? (
+                                <div className="flex flex-col items-end">
+                                  <span className="text-gray-400 line-through text-xs mb-0.5">{formatCurrency(d.valor)}</span>
+                                  <span>{formatCurrency(restante)}</span>
+                                  <div className="w-full h-1.5 bg-gray-200 rounded-full mt-1.5 max-w-[80px] overflow-hidden" title={`${progresso.toFixed(0)}% pago`}>
+                                    <div className="h-full bg-[#C87941]" style={{ width: `${Math.min(progresso, 100)}%` }}></div>
+                                  </div>
+                                </div>
+                            ) : (
+                                formatCurrency(d.valor)
+                            )}
+                          </td>
                           <td className="py-4 px-6 text-center flex items-center justify-center space-x-2">
                             <button onClick={() => openEditDespesa(d)} className="text-gray-300 hover:text-[#C87941] transition-colors"><Edit3 className="w-4 h-4 mx-auto" /></button>
                             <button onClick={() => handleDeleteDespesa(d.id)} className="text-gray-300 hover:text-red-500 transition-colors"><Trash2 className="w-4 h-4 mx-auto" /></button>
@@ -1179,6 +1244,33 @@ export default function App() {
               <button onClick={() => setIsUnpayModalOpen(false)} className="flex-1 py-3 bg-gray-100 rounded-md text-gray-600 font-medium hover:bg-gray-200 transition-colors">Cancelar</button>
               <button onClick={confirmUnpayDespesa} className="flex-1 py-3 bg-[#A35C5C] hover:bg-[#8e5050] text-white rounded-md font-medium transition-colors">Confirmar</button>
             </div>
+          </div>
+        </div>
+      )}
+      {isHistoryModalOpen && despesaHistory && (
+        <div className="fixed inset-0 bg-black/40 backdrop-blur-sm flex items-center justify-center z-50 p-4">
+          <div className="bg-white rounded-xl w-full max-w-sm shadow-2xl p-6">
+            <div className="flex justify-between items-center mb-4">
+              <h2 className="text-xl font-light text-gray-800">Histórico de Pagamentos</h2>
+              <button onClick={() => setIsHistoryModalOpen(false)} className="text-gray-500 hover:text-gray-800"><X className="w-5 h-5"/></button>
+            </div>
+            <p className="text-sm font-medium text-gray-700 mb-4">{despesaHistory.nome} <br/><span className="text-xs font-normal text-gray-500">Total: {formatCurrency(despesaHistory.valor)}</span></p>
+            
+            {pagamentosHistory.length === 0 ? (
+              <p className="text-sm text-gray-500 text-center py-4">Nenhum pagamento registrado.</p>
+            ) : (
+              <div className="space-y-3 max-h-64 overflow-y-auto">
+                {pagamentosHistory.map(pag => (
+                  <div key={pag.id} className="flex justify-between items-center bg-gray-50 p-3 rounded-lg border border-gray-100">
+                    <div className="flex flex-col">
+                      <span className="text-sm font-bold text-gray-700">{formatCurrency(pag.valor)}</span>
+                      <span className="text-xs text-gray-500">{pag.data_pagamento.split('T')[0].split('-').reverse().join('/')}</span>
+                    </div>
+                    <button onClick={() => deletePagamento(pag.id)} title="Excluir Pagamento" className="text-red-400 hover:text-red-600 p-1"><Trash2 className="w-4 h-4" /></button>
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
         </div>
       )}

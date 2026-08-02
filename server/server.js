@@ -287,7 +287,14 @@ app.get('/api/despesas/:mes_ano', async (req, res) => {
     const db = await openDb();
     const mesAno = req.params.mes_ano;
     await projectFixedBillsForMonth(mesAno);
-    const despesas = await db.all("SELECT * FROM despesas WHERE vencimento LIKE ? ORDER BY status DESC, vencimento ASC", [`${mesAno}%`]);
+    const despesas = await db.all(`
+      SELECT d.*, IFNULL(SUM(p.valor), 0) as valor_pago 
+      FROM despesas d 
+      LEFT JOIN pagamentos_despesa p ON d.id = p.despesa_id 
+      WHERE d.vencimento LIKE ? 
+      GROUP BY d.id 
+      ORDER BY d.status DESC, d.vencimento ASC
+    `, [`${mesAno}%`]);
     
     const faturas = await getFaturasForMonth(db, mesAno);
     const todas = [...despesas, ...faturas].sort((a, b) => {
@@ -311,7 +318,14 @@ app.get('/api/pending_all', async (req, res) => {
     const todayStr = new Date().toISOString().split('T')[0];
     
     // Pega TODAS as despesas pendentes no BD até hoje, independente do mês
-    const despesas = await db.all("SELECT * FROM despesas WHERE status = 'pendente' AND vencimento <= ? ORDER BY vencimento ASC", [todayStr]);
+    const despesas = await db.all(`
+      SELECT d.*, IFNULL(SUM(p.valor), 0) as valor_pago 
+      FROM despesas d 
+      LEFT JOIN pagamentos_despesa p ON d.id = p.despesa_id 
+      WHERE d.status != 'pago' AND d.vencimento <= ? 
+      GROUP BY d.id
+      ORDER BY d.vencimento ASC
+    `, [todayStr]);
     
     // Pega faturas pendentes. Como faturas são dinâmicas, vamos gerar para o mês atual e anterior
     const today = new Date();
@@ -374,6 +388,9 @@ app.put('/api/despesas/:id', async (req, res) => {
         [nome, valor, vencimento, categoria, forma_pagamento, req.params.id]
       );
     } else {
+      if (status === 'pendente') {
+        await db.run('DELETE FROM pagamentos_despesa WHERE despesa_id = ?', [req.params.id]);
+      }
       await db.run(
         'UPDATE despesas SET status = ?, valor = ?, data_pagamento = ? WHERE id = ?',
         [status, valor, data_pagamento, req.params.id]
@@ -393,6 +410,67 @@ app.delete('/api/despesas/:id', async (req, res) => {
     res.json({ success: true });
   } catch (error) {
     res.status(500).json({ error: 'Erro' });
+  }
+});
+
+app.post('/api/despesas/:id/pagamentos', async (req, res) => {
+  try {
+    const { valor, data_pagamento } = req.body;
+    const db = await openDb();
+    const despesaId = req.params.id;
+
+    if (String(despesaId).startsWith('fatura-')) {
+       return res.status(400).json({ error: 'Pagamento parcial de fatura ainda não suportado' });
+    }
+    
+    // Insere o pagamento
+    await db.run('INSERT INTO pagamentos_despesa (despesa_id, valor, data_pagamento) VALUES (?, ?, ?)', [despesaId, valor, data_pagamento]);
+    
+    // Checa o total pago
+    const row = await db.get('SELECT d.valor as total, IFNULL(SUM(p.valor), 0) as pago FROM despesas d LEFT JOIN pagamentos_despesa p ON d.id = p.despesa_id WHERE d.id = ?', [despesaId]);
+    
+    let novoStatus = 'pendente';
+    if (row.pago >= row.total) novoStatus = 'pago';
+    else if (row.pago > 0) novoStatus = 'parcial';
+    
+    // Atualiza status da despesa
+    await db.run('UPDATE despesas SET status = ?, data_pagamento = ? WHERE id = ?', [novoStatus, data_pagamento, despesaId]);
+    
+    res.json({ success: true, status: novoStatus, valor_pago: row.pago });
+  } catch (error) {
+    res.status(500).json({ error: 'Erro ao registrar pagamento parcial' });
+  }
+});
+
+app.get('/api/despesas/:id/pagamentos', async (req, res) => {
+  try {
+    const db = await openDb();
+    const pagamentos = await db.all('SELECT * FROM pagamentos_despesa WHERE despesa_id = ? ORDER BY data_pagamento DESC', [req.params.id]);
+    res.json(pagamentos);
+  } catch (error) {
+    res.status(500).json({ error: 'Erro ao buscar pagamentos' });
+  }
+});
+
+app.delete('/api/despesas/pagamentos/:id', async (req, res) => {
+  try {
+    const db = await openDb();
+    const pagamentoId = req.params.id;
+    const pag = await db.get('SELECT despesa_id FROM pagamentos_despesa WHERE id = ?', [pagamentoId]);
+    
+    if (pag) {
+      await db.run('DELETE FROM pagamentos_despesa WHERE id = ?', [pagamentoId]);
+      
+      const row = await db.get('SELECT d.valor as total, IFNULL(SUM(p.valor), 0) as pago FROM despesas d LEFT JOIN pagamentos_despesa p ON d.id = p.despesa_id WHERE d.id = ?', [pag.despesa_id]);
+      let novoStatus = 'pendente';
+      if (row.pago >= row.total) novoStatus = 'pago';
+      else if (row.pago > 0) novoStatus = 'parcial';
+      
+      await db.run('UPDATE despesas SET status = ? WHERE id = ?', [novoStatus, pag.despesa_id]);
+    }
+    res.json({ success: true });
+  } catch (error) {
+    res.status(500).json({ error: 'Erro ao deletar pagamento' });
   }
 });
 

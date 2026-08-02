@@ -167,4 +167,15 @@ export async function setupDb() {
       meta_uber REAL
     )
   `);
+
+  // Tabela para pagamentos parciais de despesas
+  await db.exec(`
+    CREATE TABLE IF NOT EXISTS pagamentos_despesa (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      despesa_id INTEGER NOT NULL,
+      valor REAL NOT NULL,
+      data_pagamento TEXT NOT NULL,
+      FOREIGN KEY (despesa_id) REFERENCES despesas(id) ON DELETE CASCADE
+    )
+  `);
 }

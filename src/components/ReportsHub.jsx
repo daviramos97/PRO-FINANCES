@@ -189,21 +189,49 @@ const ReportsHub = ({ globalSettings, globalDashboard, globalReliefData, formatC
         doc.text('Extrato Detalhado de Despesas', margin, yPos);
         yPos += 6;
 
-        const tableBody = despesas.map(d => [
-          d.nome || 'S/N',
-          d.categoria || '-',
-          d.vencimento ? d.vencimento.split('-').reverse().join('/') : '-',
-          d.status === 'pago' ? 'Pago' : 'Pendente',
-          formatCurrency(d.valor || 0)
-        ]);
+        const sortedDespesas = [...despesas].sort((a, b) => {
+          if (!a.vencimento) return 1;
+          if (!b.vencimento) return -1;
+          return a.vencimento.localeCompare(b.vencimento);
+        });
+
+        const tableBody = sortedDespesas.map(d => {
+          const dataPgto = (d.status === 'pago' && d.data_pagamento) 
+            ? d.data_pagamento.split('T')[0].split('-').reverse().join('/') 
+            : 'A pagar';
+            
+          return [
+            d.nome || 'S/N',
+            d.categoria || '-',
+            d.vencimento ? d.vencimento.split('-').reverse().join('/') : '-',
+            dataPgto,
+            formatCurrency(d.valor || 0)
+          ];
+        });
 
         autoTable(doc, {
           startY: yPos,
-          head: [['Descrição', 'Categoria', 'Vencimento', 'Status', 'Valor']],
+          head: [['Descrição', 'Categoria', 'Vencimento', 'Data Pgto.', 'Valor']],
           body: tableBody,
           theme: 'plain',
           styles: { fontSize: 9, cellPadding: 2, borderBottom: [1, 230, 230, 230] },
-          headStyles: { fontStyle: 'bold', textColor: [40, 40, 40], borderBottom: [2, 40, 40, 40] }
+          headStyles: { fontStyle: 'bold', textColor: [40, 40, 40], borderBottom: [2, 40, 40, 40] },
+          willDrawCell: function(data) {
+            if (data.section === 'body' && data.column.index === 3) {
+              const rowData = sortedDespesas[data.row.index];
+              if (rowData) {
+                if (rowData.status === 'pago' && rowData.data_pagamento && rowData.vencimento) {
+                   const pgtoDate = rowData.data_pagamento.split('T')[0];
+                   const vencDate = rowData.vencimento;
+                   if (pgtoDate > vencDate) {
+                      doc.setTextColor(180, 70, 50); // Marrom avermelhado
+                   }
+                } else if (rowData.status !== 'pago') {
+                   doc.setTextColor(220, 38, 38); // Vermelho forte para "A pagar"
+                }
+              }
+            }
+          }
         });
 
         // Rodapé em todas as páginas
