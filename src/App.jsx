@@ -88,7 +88,7 @@ export default function App() {
   const [newDespesaForm, setNewDespesaForm] = useState({ nome: '', valor: '', vencimento: new Date().toISOString().split('T')[0], categoria: 'Outros', forma_pagamento: 'Dinheiro' });
 
   const [isNewFixaModal, setIsNewFixaModal] = useState(false);
-  const [newFixaForm, setNewFixaForm] = useState({ nome: '', valor_estimado: '', dia_vencimento: 10, tipo_valor: 'FIXO' });
+  const [newFixaForm, setNewFixaForm] = useState({ nome: '', valor_estimado: '', dia_vencimento: '', tipo_valor: 'FIXO' });
   // Computed default category based on settings
   const defaultCategoria = settings.categorias_despesas ? settings.categorias_despesas.split(',')[0].trim() : 'Outros';
 
@@ -348,7 +348,7 @@ export default function App() {
 
   const openNewFixaModal = () => {
     setEditingFixaId(null);
-    setNewFixaForm({ nome: '', valor_estimado: '', dia_vencimento: 10, tipo_valor: 'FIXO', parcelas_totais: '', mes_inicio: filterMonth, categoria: defaultCategoria, valor_entrada: '' });
+    setNewFixaForm({ nome: '', valor_estimado: '', dia_vencimento: '', tipo_valor: 'FIXO', parcelas_totais: '', mes_inicio: filterMonth, categoria: defaultCategoria, valor_entrada: '' });
     setIsNewFixaModal(true);
   };
 
@@ -384,7 +384,7 @@ export default function App() {
       });
     }
     setIsNewFixaModal(false);
-    setNewFixaForm({ nome: '', valor_estimado: '', dia_vencimento: 10, tipo_valor: 'FIXO', categoria: defaultCategoria, valor_entrada: '' });
+    setNewFixaForm({ nome: '', valor_estimado: '', dia_vencimento: '', tipo_valor: 'FIXO', categoria: defaultCategoria, valor_entrada: '' });
     fetchData();
   };
   const handleDeleteFixa = (id) => {
@@ -1093,7 +1093,7 @@ export default function App() {
                           <td className={`py-4 px-6 text-sm ${isPaid ? 'line-through text-gray-400' : 'text-gray-600'}`}>{d.vencimento.split('-').reverse().join('/')}</td>
                           <td className={`py-4 px-6 font-medium ${isPaid ? 'line-through text-gray-400' : 'text-gray-800'}`}>{d.nome} {d.fixa_id && <span className="ml-2 text-[10px] bg-gray-100 text-gray-500 px-2 py-0.5 rounded-full">FIXA</span>}</td>
                           <td className={`py-4 px-6 ${isPaid ? 'opacity-50' : ''}`}>
-                            <span className="text-[10px] px-2 py-1 rounded border bg-gray-50 border-gray-200 text-gray-600 uppercase tracking-wider font-medium">
+                            <span className="whitespace-nowrap inline-block text-[10px] px-2 py-1 rounded border bg-gray-50 border-gray-200 text-gray-600 uppercase tracking-wider font-medium">
                               {d.categoria || 'Sem Categoria'}
                             </span>
                           </td>
@@ -1200,7 +1200,7 @@ export default function App() {
                         <td className="py-4 px-6 font-medium text-gray-800">{fixa.nome}</td>
                         <td className="py-4 px-6 text-sm text-gray-600">Dia {fixa.dia_vencimento}</td>
                         <td className="py-4 px-6">
-                          <span className={`text-[10px] px-2 py-1 rounded border ${fixa.tipo_valor === 'FIXO' ? 'bg-gray-50 border-gray-200 text-gray-600' : 'bg-orange-50 border-orange-200 text-orange-600'}`}>{fixa.tipo_valor}</span>
+                          <span className={`whitespace-nowrap inline-block text-[10px] px-2 py-1 rounded border ${fixa.tipo_valor === 'FIXO' ? 'bg-gray-50 border-gray-200 text-gray-600' : 'bg-orange-50 border-orange-200 text-orange-600'}`}>{fixa.tipo_valor}</span>
                         </td>
                         <td className="py-4 px-6 text-right font-medium text-gray-800">{formatCurrency(fixa.valor_estimado)}</td>
                         <td className="py-4 px-6 text-center flex items-center justify-center space-x-2">
@@ -1332,7 +1332,11 @@ export default function App() {
             <form onSubmit={handleCreateFixa} className="space-y-4 mt-4">
               <input type="text" placeholder="Nome" value={newFixaForm.nome} onChange={e => setNewFixaForm({...newFixaForm, nome: e.target.value})} className="w-full p-3 border rounded" required />
               <input type="number" placeholder="Valor Estimado" value={newFixaForm.valor_estimado} onChange={e => setNewFixaForm({...newFixaForm, valor_estimado: e.target.value})} className="w-full p-3 border rounded" required />
-              <input type="number" placeholder="Dia de Vencimento" value={newFixaForm.dia_vencimento} onChange={e => setNewFixaForm({...newFixaForm, dia_vencimento: e.target.value})} className="w-full p-3 border rounded" required />
+              <input type="number" min="1" max="31" placeholder="Vencimento" value={newFixaForm.dia_vencimento} onChange={e => {
+                let val = e.target.value;
+                if (parseInt(val) > 31) val = '31';
+                setNewFixaForm({...newFixaForm, dia_vencimento: val});
+              }} className="w-full p-3 border rounded" required />
               <select value={newFixaForm.tipo_valor} onChange={e => setNewFixaForm({...newFixaForm, tipo_valor: e.target.value})} className="w-full p-3 border rounded">
                 <option value="FIXO">Valor Fixo</option>
                 <option value="VARIAVEL">Valor Variável</option>

@@ -123,6 +123,7 @@ export default function UberHub({ fetchGlobalData, colors, formatCurrency, globa
   // CALCULA MÉTRICAS MENSAIS
   const metrics = useMemo(() => {
     let totalCorridas = 0, totalKm = 0, totalBruto = 0, totalCombustivel = 0, totalLucro = 0, totalHorasDec = 0;
+    let totalBrutoParaHoras = 0, totalBrutoParaKm = 0;
     const lucroPorDiaSemana = [0,0,0,0,0,0,0]; // Dom a Sab
     const qtdPorDiaSemana = [0,0,0,0,0,0,0]; 
     const evolutionDataMap = {}; // para Linhas e Areas
@@ -141,6 +142,13 @@ export default function UberHub({ fetchGlobalData, colors, formatCurrency, globa
         horasDec = parseInt(hh, 10) + (parseInt(mm, 10)/60);
       }
       totalHorasDec += horasDec;
+
+      if (horasDec > 0) {
+        totalBrutoParaHoras += log.valor_bruto;
+      }
+      if (log.km > 0) {
+        totalBrutoParaKm += log.valor_bruto;
+      }
 
       // Agrega dados por dia para gráficos de evolução
       if(!evolutionDataMap[log.data]) {
@@ -184,8 +192,8 @@ export default function UberHub({ fetchGlobalData, colors, formatCurrency, globa
       { name: 'Dom', lucro: qtdPorDiaSemana[0] > 0 ? lucroPorDiaSemana[0] / qtdPorDiaSemana[0] : 0 },
     ];
 
-    const mediaHoraMes = totalHorasDec > 0 ? (totalBruto / totalHorasDec) : 0;
-    const mediaKmMes = totalKm > 0 ? (totalBruto / totalKm) : 0;
+    const mediaHoraMes = totalHorasDec > 0 ? (totalBrutoParaHoras / totalHorasDec) : 0;
+    const mediaKmMes = totalKm > 0 ? (totalBrutoParaKm / totalKm) : 0;
     
     return { 
       totalCorridas, totalKm, totalBruto, totalCombustivel, totalLucro, mediaHoraMes, mediaKmMes,
