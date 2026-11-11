@@ -61,6 +61,18 @@ export async function setupDb() {
     )
   `);
 
+  // 3.5. Receitas Fixas
+  await db.exec(`
+    CREATE TABLE IF NOT EXISTS receitas_fixas (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      nome TEXT NOT NULL,
+      valor REAL NOT NULL,
+      dia_recebimento INTEGER NOT NULL DEFAULT 5,
+      responsavel TEXT DEFAULT 'Larissa',
+      mes_inicio TEXT DEFAULT NULL
+    )
+  `);
+
   // 4. Uber Logs
   await db.exec(`
     CREATE TABLE IF NOT EXISTS uber_logs (
@@ -148,6 +160,10 @@ export async function setupDb() {
 
   // Migrations seguras
   try { await db.exec("ALTER TABLE receitas ADD COLUMN responsavel TEXT DEFAULT 'Davi'"); } catch(e) { /* ignore if exists */ }
+  try { await db.exec("ALTER TABLE receitas ADD COLUMN fixa_id INTEGER DEFAULT NULL"); } catch(e) { /* ignore if exists */ }
+  try { await db.exec("ALTER TABLE receitas ADD COLUMN mes_referencia TEXT DEFAULT NULL"); } catch(e) { /* ignore if exists */ }
+  try { await db.exec("CREATE UNIQUE INDEX IF NOT EXISTS idx_receitas_fixa_mes ON receitas(fixa_id, mes_referencia)"); } catch(e) { /* ignore */ }
+  try { await db.exec("CREATE UNIQUE INDEX IF NOT EXISTS idx_despesas_fixa_mes ON despesas(fixa_id, mes_referencia)"); } catch(e) { /* ignore */ }
   try { await db.exec("ALTER TABLE contas_fixas ADD COLUMN parcelas_totais INTEGER DEFAULT NULL"); } catch(e) { /* ignore if exists */ }
   try { await db.exec("ALTER TABLE contas_fixas ADD COLUMN mes_inicio TEXT DEFAULT NULL"); } catch(e) { /* ignore if exists */ }
   try { await db.exec("ALTER TABLE contas_fixas ADD COLUMN categoria TEXT DEFAULT 'Outros'"); } catch(e) { /* ignore if exists */ }

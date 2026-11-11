@@ -35,6 +35,15 @@ export default function App() {
   const [deleteReceitaId, setDeleteReceitaId] = useState(null);
   const [receitas, setReceitas] = useState({ receitas: [], uber_total: 0 });
   const [contasFixas, setContasFixas] = useState([]);
+  const [receitasFixas, setReceitasFixas] = useState([]);
+  const [editingReceitaFixaId, setEditingReceitaFixaId] = useState(null);
+  const [receitaFixaForm, setReceitaFixaForm] = useState({
+    nome: '',
+    valor: '',
+    dia_recebimento: '5',
+    responsavel: 'Larissa',
+    mes_inicio: filterMonth
+  });
   const [reliefDataState, setReliefDataState] = useState({ labels: [], data: [] });
   const [settings, setSettings] = useState({
     meta_faturamento_pessoal: '5000', meta_mes_uber: '2500', meta_hora_uber: '35', meta_km_uber: '2', jornada_semanal_uber: '5', km_troca_oleo: '0', responsaveis: 'Davi, Larissa', categorias_despesas: 'Moradia, Alimentação, Carro, Educação, Lazer, Outros'
@@ -98,6 +107,7 @@ export default function App() {
 
   const [isDeleteFixaModalOpen, setIsDeleteFixaModalOpen] = useState(false);
   const [fixaToDelete, setFixaToDelete] = useState(null);
+  const [isExitModalOpen, setIsExitModalOpen] = useState(false);
 
   const fetchData = () => {
     fetch(`/api/dashboard/${filterMonth}`).then(res => res.json()).then(setDashboard).catch(console.error);
@@ -122,6 +132,9 @@ export default function App() {
     }).catch(console.error);
     fetch(`/api/receitas/${filterMonth}`).then(res => res.json()).then(setReceitas).catch(console.error);
     fetch(`/api/contas_fixas`).then(res => res.json()).then(setContasFixas).catch(console.error);
+    fetch(`/api/receitas_fixas`).then(res => res.json()).then(data => {
+      if (Array.isArray(data)) setReceitasFixas(data);
+    }).catch(console.error);
     fetch(`/api/cards`).then(res => res.json()).then(setCards).catch(console.error);
     fetch(`/api/settings`).then(res => res.json()).then(data => {
       if(Object.keys(data).length > 0) setSettings(data);
@@ -400,9 +413,80 @@ export default function App() {
     fetchData();
   };
 
+  // Ações - Receitas Fixas
+  const getDefaultResponsavelFixa = () => {
+    const lista = settings.responsaveis ? settings.responsaveis.split(',').map(r => r.trim()).filter(Boolean) : ['Davi', 'Larissa'];
+    const lari = lista.find(r => r.toLowerCase().includes('lari'));
+    return lari || lista[1] || lista[0] || 'Larissa';
+  };
+
+  const resetReceitaFixaForm = () => {
+    setEditingReceitaFixaId(null);
+    setReceitaFixaForm({
+      nome: '',
+      valor: '',
+      dia_recebimento: '5',
+      responsavel: getDefaultResponsavelFixa(),
+      mes_inicio: filterMonth
+    });
+  };
+
+  const handleSaveReceitaFixa = async (e) => {
+    if (e) e.preventDefault();
+    if (!receitaFixaForm.nome || !receitaFixaForm.valor) return;
+
+    const payload = {
+      ...receitaFixaForm,
+      valor: parseFloat(receitaFixaForm.valor),
+      dia_recebimento: parseInt(receitaFixaForm.dia_recebimento, 10) || 5,
+      mes_inicio: receitaFixaForm.mes_inicio || filterMonth,
+      mes_atual: filterMonth
+    };
+
+    if (editingReceitaFixaId) {
+      await fetch(`/api/receitas_fixas/${editingReceitaFixaId}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+      });
+      showToast('Receita fixa atualizada!');
+    } else {
+      await fetch('/api/receitas_fixas', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+      });
+      showToast('Receita fixa cadastrada com sucesso!');
+    }
+
+    resetReceitaFixaForm();
+    fetchData();
+  };
+
+  const handleEditReceitaFixa = (fixa) => {
+    setEditingReceitaFixaId(fixa.id);
+    setReceitaFixaForm({
+      nome: fixa.nome,
+      valor: fixa.valor,
+      dia_recebimento: String(fixa.dia_recebimento || 5),
+      responsavel: fixa.responsavel || getDefaultResponsavelFixa(),
+      mes_inicio: fixa.mes_inicio || filterMonth
+    });
+  };
+
+  const handleDeleteReceitaFixa = async (id) => {
+    await fetch(`/api/receitas_fixas/${id}?from_month=${filterMonth}`, { method: 'DELETE' });
+    if (editingReceitaFixaId === id) resetReceitaFixaForm();
+    showToast('Receita fixa removida!');
+    fetchData();
+  };
+
   // Ações - Configurações
   const handleSaveSettings = async (e) => {
     e.preventDefault();
+    if (activeSettingsTab === 'receitas_fixas' && receitaFixaForm.nome && receitaFixaForm.valor) {
+      await handleSaveReceitaFixa();
+    }
     for(const key of Object.keys(settings)) {
       await fetch('/api/settings', {
         method: 'POST',
@@ -410,7 +494,6 @@ export default function App() {
         body: JSON.stringify({ key, value: settings[key] })
       });
     }
-    fetchData();
     fetchData();
     showToast("Configurações salvas com sucesso!");
     setTimeout(() => setIsSettingsModalOpen(false), 1500);
@@ -694,7 +777,7 @@ export default function App() {
         </nav>
         
         <div className="px-4 py-6 mt-auto border-t border-white/5">
-          <button onClick={() => window.close()} className={`w-full flex items-center px-4 py-3 mb-1 rounded-md transition-all text-gray-400 hover:text-white hover:bg-white/5`}>
+          <button onClick={() => setIsExitModalOpen(true)} className={`w-full flex items-center px-4 py-3 mb-1 rounded-md transition-all text-gray-400 hover:text-white hover:bg-white/5`}>
             <LogOut className="w-5 h-5 mr-4 opacity-70" />
             <span className="font-medium text-sm tracking-wide">Sair</span>
           </button>
@@ -1159,6 +1242,7 @@ export default function App() {
                         <td className="py-4 px-6 font-medium text-gray-800">
                           {r.nome}
                           {r.responsavel && <span className="ml-2 text-[10px] bg-gray-100 text-gray-500 px-2 py-0.5 rounded-full uppercase tracking-widest">{r.responsavel}</span>}
+                          {r.fixa_id && <span className="ml-2 text-[10px] bg-[#7A8B76]/15 text-[#7A8B76] px-2 py-0.5 rounded-full font-semibold uppercase tracking-wider">FIXA</span>}
                         </td>
                         <td className={`py-4 px-6 text-right font-medium ${colors.positive}`}>{formatCurrency(r.valor)}</td>
                         <td className="py-4 px-6 text-center flex items-center justify-center space-x-2">
@@ -1400,6 +1484,7 @@ export default function App() {
               </div>
               <nav className="space-y-2 flex-1">
                 <button type="button" onClick={() => setActiveSettingsTab('geral')} className={`w-full text-left px-4 py-2 rounded transition-all ${activeSettingsTab === 'geral' ? 'bg-white/10 font-medium' : 'text-gray-400 hover:text-white'}`}>Geral</button>
+                <button type="button" onClick={() => { setActiveSettingsTab('receitas_fixas'); if (!editingReceitaFixaId && !receitaFixaForm.nome) resetReceitaFixaForm(); }} className={`w-full text-left px-4 py-2 rounded transition-all ${activeSettingsTab === 'receitas_fixas' ? 'bg-white/10 font-medium' : 'text-gray-400 hover:text-white'}`}>Receitas Fixas</button>
                 <button type="button" onClick={() => setActiveSettingsTab('uber')} className={`w-full text-left px-4 py-2 rounded transition-all ${activeSettingsTab === 'uber' ? 'bg-white/10 font-medium' : 'text-gray-400 hover:text-white'}`}>Uber Hub</button>
                 <button type="button" onClick={() => setActiveSettingsTab('categorias')} className={`w-full text-left px-4 py-2 rounded transition-all ${activeSettingsTab === 'categorias' ? 'bg-white/10 font-medium' : 'text-gray-400 hover:text-white'}`}>Categorias</button>
               </nav>
@@ -1409,6 +1494,150 @@ export default function App() {
             <div className="flex-1 flex flex-col bg-[#F9F8F6] relative">
               <div className="flex-1 p-10 overflow-y-auto">
                 <button onClick={() => setIsSettingsModalOpen(false)} className="absolute top-6 right-6 text-gray-400 hover:text-gray-700 z-10"><X className="w-6 h-6"/></button>
+
+                {activeSettingsTab === 'receitas_fixas' && (
+                  <div className="space-y-6 animate-fade-in mt-2">
+                    <div>
+                      <h3 className="text-xl font-medium text-gray-800 border-b pb-2">Receitas Fixas (Salários CLT / Recorrentes)</h3>
+                      <p className="text-xs text-gray-500 mt-2">
+                        Cadastre salários ou rendas fixas mensais. O sistema lançará automaticamente nos meses posteriores a partir do mês inicial definido.
+                      </p>
+                    </div>
+
+                    <form onSubmit={handleSaveReceitaFixa} className="bg-white p-5 rounded-xl border border-gray-200 shadow-sm space-y-4">
+                      <h4 className="text-sm font-semibold text-gray-700 uppercase tracking-wider">
+                        {editingReceitaFixaId ? 'Editar Receita Fixa' : 'Nova Receita Fixa'}
+                      </h4>
+                      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                        <div>
+                          <label className="block text-xs font-medium text-gray-600 mb-1">Descrição</label>
+                          <input
+                            type="text"
+                            placeholder="Ex: Salário CLT"
+                            value={receitaFixaForm.nome}
+                            onChange={e => setReceitaFixaForm({ ...receitaFixaForm, nome: e.target.value })}
+                            className="w-full px-3 py-2.5 border border-gray-200 rounded-md bg-white text-sm focus:outline-none focus:border-[#C87941]"
+                            required
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-xs font-medium text-gray-600 mb-1">Valor Mensal (R$)</label>
+                          <input
+                            type="number"
+                            step="0.01"
+                            placeholder="Ex: 2500.00"
+                            value={receitaFixaForm.valor}
+                            onChange={e => setReceitaFixaForm({ ...receitaFixaForm, valor: e.target.value })}
+                            className="w-full px-3 py-2.5 border border-gray-200 rounded-md bg-white text-sm focus:outline-none focus:border-[#C87941]"
+                            required
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-xs font-medium text-gray-600 mb-1">Dia do Recebimento</label>
+                          <input
+                            type="number"
+                            min="1"
+                            max="31"
+                            placeholder="Ex: 5"
+                            value={receitaFixaForm.dia_recebimento}
+                            onChange={e => {
+                              let val = e.target.value;
+                              if (parseInt(val, 10) > 31) val = '31';
+                              setReceitaFixaForm({ ...receitaFixaForm, dia_recebimento: val });
+                            }}
+                            className="w-full px-3 py-2.5 border border-gray-200 rounded-md bg-white text-sm focus:outline-none focus:border-[#C87941]"
+                            required
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-xs font-medium text-gray-600 mb-1">Responsável</label>
+                          <select
+                            value={receitaFixaForm.responsavel}
+                            onChange={e => setReceitaFixaForm({ ...receitaFixaForm, responsavel: e.target.value })}
+                            className="w-full px-3 py-2.5 border border-gray-200 rounded-md bg-white text-sm focus:outline-none focus:border-[#C87941]"
+                          >
+                            {(settings.responsaveis ? settings.responsaveis.split(',') : ['Davi', 'Larissa']).map(r => r.trim()).filter(Boolean).map(r => (
+                              <option key={r} value={r}>{r}</option>
+                            ))}
+                          </select>
+                        </div>
+                        <div className="md:col-span-2">
+                          <label className="block text-xs font-medium text-gray-600 mb-1">Gerar Lançamentos a partir do Mês</label>
+                          <input
+                            type="month"
+                            value={receitaFixaForm.mes_inicio}
+                            onChange={e => setReceitaFixaForm({ ...receitaFixaForm, mes_inicio: e.target.value })}
+                            className="w-full md:w-1/2 px-3 py-2.5 border border-gray-200 rounded-md bg-white text-sm focus:outline-none focus:border-[#C87941]"
+                            required
+                          />
+                        </div>
+                      </div>
+                      <div className="flex justify-end gap-2 pt-2">
+                        {editingReceitaFixaId && (
+                          <button
+                            type="button"
+                            onClick={resetReceitaFixaForm}
+                            className="px-4 py-2 bg-gray-100 hover:bg-gray-200 text-gray-700 rounded-md text-sm font-medium transition-all"
+                          >
+                            Cancelar
+                          </button>
+                        )}
+                        <button
+                          type="submit"
+                          className={`${colors.action} text-white px-5 py-2 rounded-md text-sm font-medium shadow-sm transition-all`}
+                        >
+                          {editingReceitaFixaId ? 'Salvar Alterações' : '+ Adicionar Receita Fixa'}
+                        </button>
+                      </div>
+                    </form>
+
+                    <div className="bg-white rounded-xl border border-gray-200 shadow-sm overflow-hidden">
+                      <div className="px-5 py-3 bg-gray-50 border-b border-gray-100 flex justify-between items-center">
+                        <span className="text-xs font-semibold uppercase tracking-wider text-gray-500">Receitas Fixas Cadastradas</span>
+                        <span className="text-xs font-bold text-[#7A8B76]">
+                          Total: {formatCurrency(receitasFixas.reduce((acc, r) => acc + (Number(r.valor) || 0), 0))}
+                        </span>
+                      </div>
+                      {receitasFixas.length === 0 ? (
+                        <div className="p-6 text-center text-sm text-gray-400">
+                          Nenhuma receita fixa cadastrada ainda.
+                        </div>
+                      ) : (
+                        <div className="divide-y divide-gray-100">
+                          {receitasFixas.map(fixa => (
+                            <div key={fixa.id} className="px-5 py-3.5 flex items-center justify-between hover:bg-gray-50/60 transition-colors">
+                              <div>
+                                <div className="flex items-center gap-2">
+                                  <span className="font-medium text-gray-800 text-sm">{fixa.nome}</span>
+                                  {fixa.responsavel && (
+                                    <span className="text-[10px] bg-gray-100 text-gray-600 px-2 py-0.5 rounded-full uppercase tracking-wider">
+                                      {fixa.responsavel}
+                                    </span>
+                                  )}
+                                </div>
+                                <p className="text-xs text-gray-400 mt-0.5">
+                                  Todo dia {fixa.dia_recebimento} {fixa.mes_inicio ? `• Desde ${fixa.mes_inicio.split('-').reverse().join('/')}` : ''}
+                                </p>
+                              </div>
+                              <div className="flex items-center gap-4">
+                                <span className={`font-semibold text-sm ${colors.positive}`}>{formatCurrency(fixa.valor)}</span>
+                                <div className="flex items-center gap-2">
+                                  <button type="button" onClick={() => handleEditReceitaFixa(fixa)} className="text-gray-400 hover:text-[#C87941] transition-colors" title="Editar">
+                                    <Edit3 className="w-4 h-4" />
+                                  </button>
+                                  <button type="button" onClick={() => handleDeleteReceitaFixa(fixa.id)} className="text-gray-400 hover:text-red-500 transition-colors" title="Excluir">
+                                    <Trash2 className="w-4 h-4" />
+                                  </button>
+                                </div>
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                )}
+
                 <form id="settings-form" onSubmit={handleSaveSettings} className="space-y-8 mt-2">
                   
                   {activeSettingsTab === 'geral' && (
@@ -1497,6 +1726,39 @@ export default function App() {
             <div className="flex gap-3">
               <button onClick={() => setDeleteReceitaId(null)} className="flex-1 py-2.5 border border-gray-200 text-gray-600 rounded-md font-medium hover:bg-gray-50 transition">Cancelar</button>
               <button onClick={confirmDeleteReceita} className="flex-1 py-2.5 bg-red-500 text-white rounded-md font-medium hover:bg-red-600 transition shadow-sm">Excluir</button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {isExitModalOpen && (
+        <div className="fixed inset-0 bg-black/60 backdrop-blur-sm flex items-center justify-center z-[60] p-4">
+          <div className="bg-white rounded-2xl w-full max-w-sm p-6 shadow-2xl relative animate-fade-in-up border border-gray-100 text-center">
+            <div className="w-12 h-12 rounded-full bg-[#C87941]/10 text-[#C87941] flex items-center justify-center mx-auto mb-4">
+              <LogOut className="w-6 h-6" />
+            </div>
+            <h2 className="text-xl font-light text-gray-800 mb-2">Deseja sair do sistema?</h2>
+            <p className="text-sm text-gray-500 mb-6">
+              Todas as suas alterações já foram salvas automaticamente. Você poderá abrir o PRO Finances novamente quando quiser.
+            </p>
+            <div className="flex gap-3">
+              <button
+                type="button"
+                onClick={() => setIsExitModalOpen(false)}
+                className="flex-1 py-2.5 border border-gray-200 text-gray-600 rounded-md font-medium hover:bg-gray-50 transition"
+              >
+                Ficar
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setIsExitModalOpen(false);
+                  window.close();
+                }}
+                className={`flex-1 py-2.5 ${colors.action} text-white rounded-md font-medium transition shadow-sm`}
+              >
+                Sair agora
+              </button>
             </div>
           </div>
         </div>

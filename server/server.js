@@ -61,6 +61,46 @@ async function projectFixedBillsForMonth(mesAno) {
 }
 
 // ==========================================
+// PROJEÇÃO DE RECEITAS FIXAS NO MÊS
+// ==========================================
+async function projectFixedIncomesForMonth(mesAno) {
+  const db = await openDb();
+  const [ano, mes] = mesAno.split('-'); // ex: '2026-11'
+  const [currAno, currMes] = [Number(ano), Number(mes)];
+
+  const fixas = await db.all('SELECT * FROM receitas_fixas');
+
+  for (const fixa of fixas) {
+    if (fixa.mes_inicio) {
+      const [startAno, startMes] = fixa.mes_inicio.split('-').map(Number);
+      if ((currAno - startAno) * 12 + (currMes - startMes) < 0) continue;
+    }
+
+    const jaGerou = await db.get('SELECT id FROM receitas WHERE fixa_id = ? AND mes_referencia = ?', [fixa.id, mesAno]);
+    if (!jaGerou) {
+      // Se já houver um lançamento manual idêntico no mês, vincula para não duplicar
+      const manualExistente = await db.get(
+        "SELECT id FROM receitas WHERE fixa_id IS NULL AND status != 'excluido' AND LOWER(TRIM(nome)) = LOWER(TRIM(?)) AND LOWER(TRIM(responsavel)) = LOWER(TRIM(?)) AND data LIKE ?",
+        [fixa.nome, fixa.responsavel || 'Larissa', `${mesAno}%`]
+      );
+      if (manualExistente) {
+        await db.run('UPDATE receitas SET fixa_id = ?, mes_referencia = ? WHERE id = ?', [fixa.id, mesAno, manualExistente.id]);
+        continue;
+      }
+
+      const ultimoDiaMes = new Date(currAno, currMes, 0).getDate();
+      const diaValido = Math.min(Math.max(1, Number(fixa.dia_recebimento) || 5), ultimoDiaMes);
+      const dataStr = `${ano}-${mes}-${String(diaValido).padStart(2, '0')}`;
+
+      await db.run(
+        `INSERT OR IGNORE INTO receitas (nome, valor, data, status, responsavel, fixa_id, mes_referencia) VALUES (?, ?, ?, 'recebido', ?, ?, ?)`,
+        [fixa.nome, fixa.valor, dataStr, fixa.responsavel || 'Larissa', fixa.id, mesAno]
+      );
+    }
+  }
+}
+
+// ==========================================
 // FUNÇÕES DE FATURA DE CARTÃO
 // ==========================================
 function getInvoiceMonth(dataCompra, numParcela, diaFechamento, diaVencimento) {
@@ -183,6 +223,7 @@ app.get('/api/dashboard/:mes_ano', async (req, res) => {
     
     // Antes de responder, garante a projeção de fixas pro mês
     await projectFixedBillsForMonth(mesAno);
+    await projectFixedIncomesForMonth(mesAno);
 
     // 1. Comprometido (soma de contas a pagar no mes, status = pendente)
     const compRow = await db.get("SELECT SUM(valor) as total FROM despesas WHERE status = 'pendente' AND vencimento LIKE ?", [`${mesAno}%`]);
@@ -252,9 +293,10 @@ app.get('/api/dashboard/:mes_ano', async (req, res) => {
             y -= 1;
         }
         const targetMes = `${y}-${String(m).padStart(2, '0')}`;
+        await projectFixedIncomesForMonth(targetMes);
         
         const hDesp = await db.get("SELECT SUM(valor) as total FROM despesas WHERE vencimento LIKE ?", [`${targetMes}%`]);
-        const hRec = await db.get("SELECT SUM(valor) as total FROM receitas WHERE data LIKE ?", [`${targetMes}%`]);
+        const hRec = await db.get("SELECT SUM(valor) as total FROM receitas WHERE status != 'excluido' AND data LIKE ?", [`${targetMes}%`]);
         const hUber = await db.get("SELECT SUM(lucro_liquido) as total FROM uber_logs WHERE mes_referencia = ?", [targetMes]);
         
         history.push({
@@ -481,7 +523,8 @@ app.get('/api/receitas/:mes_ano', async (req, res) => {
   try {
     const db = await openDb();
     const mesAno = req.params.mes_ano;
-    const receitasManuais = await db.all("SELECT * FROM receitas WHERE data LIKE ? ORDER BY data DESC", [`${mesAno}%`]);
+    await projectFixedIncomesForMonth(mesAno);
+    const receitasManuais = await db.all("SELECT * FROM receitas WHERE status != 'excluido' AND data LIKE ? ORDER BY data DESC", [`${mesAno}%`]);
     
     // Obter o total do Uber pro mes
     const uberRow = await db.get("SELECT SUM(lucro_liquido) as total FROM uber_logs WHERE mes_referencia = ?", [mesAno]);
@@ -521,10 +564,85 @@ app.put('/api/receitas/:id', async (req, res) => {
 app.delete('/api/receitas/:id', async (req, res) => {
   try {
     const db = await openDb();
-    await db.run('DELETE FROM receitas WHERE id = ?', [req.params.id]);
+    const rec = await db.get('SELECT fixa_id FROM receitas WHERE id = ?', [req.params.id]);
+    if (rec && rec.fixa_id) {
+      await db.run("UPDATE receitas SET status = 'excluido' WHERE id = ?", [req.params.id]);
+    } else {
+      await db.run('DELETE FROM receitas WHERE id = ?', [req.params.id]);
+    }
     res.json({ success: true });
   } catch (error) {
     res.status(500).json({ error: 'Erro' });
+  }
+});
+
+// ==========================================
+// RECEITAS FIXAS
+// ==========================================
+app.get('/api/receitas_fixas', async (req, res) => {
+  try {
+    const db = await openDb();
+    const fixas = await db.all('SELECT * FROM receitas_fixas ORDER BY dia_recebimento ASC');
+    res.json(fixas);
+  } catch (error) {
+    res.status(500).json({ error: 'Erro ao buscar receitas fixas' });
+  }
+});
+
+app.post('/api/receitas_fixas', async (req, res) => {
+  try {
+    const { nome, valor, dia_recebimento = 5, responsavel = 'Larissa', mes_inicio = null } = req.body;
+    const db = await openDb();
+    await db.run(
+      'INSERT INTO receitas_fixas (nome, valor, dia_recebimento, responsavel, mes_inicio) VALUES (?, ?, ?, ?, ?)',
+      [nome, Number(valor), Number(dia_recebimento) || 5, responsavel, mes_inicio || null]
+    );
+    res.json({ success: true });
+  } catch (error) {
+    res.status(500).json({ error: 'Erro ao criar receita fixa' });
+  }
+});
+
+app.put('/api/receitas_fixas/:id', async (req, res) => {
+  try {
+    const { nome, valor, dia_recebimento = 5, responsavel = 'Larissa', mes_inicio = null, mes_atual = null } = req.body;
+    const db = await openDb();
+    await db.run(
+      'UPDATE receitas_fixas SET nome = ?, valor = ?, dia_recebimento = ?, responsavel = ?, mes_inicio = ? WHERE id = ?',
+      [nome, Number(valor), Number(dia_recebimento) || 5, responsavel, mes_inicio || null, req.params.id]
+    );
+
+    const refMonth = mes_atual || mes_inicio || new Date().toISOString().substring(0, 7);
+    const geradas = await db.all(
+      "SELECT id, mes_referencia FROM receitas WHERE fixa_id = ? AND status != 'excluido' AND mes_referencia >= ?",
+      [req.params.id, refMonth]
+    );
+    for (const g of geradas) {
+      const [ano, mes] = g.mes_referencia.split('-').map(Number);
+      const ultimoDiaMes = new Date(ano, mes, 0).getDate();
+      const diaValido = Math.min(Math.max(1, Number(dia_recebimento) || 5), ultimoDiaMes);
+      const novaData = `${g.mes_referencia}-${String(diaValido).padStart(2, '0')}`;
+      await db.run(
+        'UPDATE receitas SET nome = ?, valor = ?, data = ?, responsavel = ? WHERE id = ?',
+        [nome, Number(valor), novaData, responsavel, g.id]
+      );
+    }
+
+    res.json({ success: true });
+  } catch (error) {
+    res.status(500).json({ error: 'Erro ao atualizar receita fixa' });
+  }
+});
+
+app.delete('/api/receitas_fixas/:id', async (req, res) => {
+  try {
+    const db = await openDb();
+    const fromMonth = req.query.from_month || new Date().toISOString().substring(0, 7);
+    await db.run('DELETE FROM receitas WHERE fixa_id = ? AND mes_referencia >= ?', [req.params.id, fromMonth]);
+    await db.run('DELETE FROM receitas_fixas WHERE id = ?', [req.params.id]);
+    res.json({ success: true });
+  } catch (error) {
+    res.status(500).json({ error: 'Erro ao excluir receita fixa' });
   }
 });
 
