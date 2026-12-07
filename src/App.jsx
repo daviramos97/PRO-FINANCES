@@ -22,6 +22,7 @@ export default function App() {
   }, [isCensored]);
   
   // Filtro de Mês Global
+  const isValidMonthStr = (val) => typeof val === 'string' && /^\d{4}-(0[1-9]|1[0-2])$/.test(val);
   const today = new Date();
   const [filterMonth, setFilterMonth] = useState(`${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}`); 
 
@@ -110,45 +111,92 @@ export default function App() {
   const [isExitModalOpen, setIsExitModalOpen] = useState(false);
 
   const fetchData = () => {
-    fetch(`/api/dashboard/${filterMonth}`).then(res => res.json()).then(setDashboard).catch(console.error);
-    fetch(`/api/despesas/${filterMonth}`).then(res => res.json()).then(data => {
-      const sorted = [...data].sort((a, b) => {
-        const statusA = a.status === 'parcial' ? 'pendente' : a.status;
-        const statusB = b.status === 'parcial' ? 'pendente' : b.status;
-        
-        if (statusA !== statusB) return statusA === 'pendente' ? -1 : 1;
-        if (statusA === 'pendente') return a.vencimento.localeCompare(b.vencimento);
-        
-        const dateA = a.data_pagamento || '1970-01-01T00:00:00';
-        const dateB = b.data_pagamento || '1970-01-01T00:00:00';
-        const cmp = dateB.localeCompare(dateA);
-        if (cmp !== 0) return cmp;
-        return String(b.id).localeCompare(String(a.id));
-      });
-      setDespesas(sorted);
-    }).catch(console.error);
-    fetch(`/api/pending_all`).then(res => res.json()).then(data => {
-      if (Array.isArray(data)) setGlobalPending(data);
-    }).catch(console.error);
-    fetch(`/api/receitas/${filterMonth}`).then(res => res.json()).then(setReceitas).catch(console.error);
-    fetch(`/api/contas_fixas`).then(res => res.json()).then(setContasFixas).catch(console.error);
-    fetch(`/api/receitas_fixas`).then(res => res.json()).then(data => {
-      if (Array.isArray(data)) setReceitasFixas(data);
-    }).catch(console.error);
-    fetch(`/api/cards`).then(res => res.json()).then(setCards).catch(console.error);
-    fetch(`/api/settings`).then(res => res.json()).then(data => {
-      if(Object.keys(data).length > 0) setSettings(data);
-    }).catch(console.error);
-    fetch(`/api/relief/${filterMonth}`).then(res => res.json()).then(data => {
-      setReliefDataState({
-        labels: data.map(r => {
-          const [y, m] = r.month.split('-');
-          return `${m}/${y}`;
-        }),
-        data: data.map(r => r.total)
-      });
-    }).catch(console.error);
-    fetch(`/api/monthly_goals/${filterMonth}`).then(res => res.json()).then(data => setMonthlyGoal(data)).catch(console.error);
+    if (!isValidMonthStr(filterMonth)) return;
+
+    fetch(`/api/dashboard/${filterMonth}`)
+      .then(res => res.ok ? res.json() : null)
+      .then(data => { if (data && !data.error) setDashboard(data); })
+      .catch(console.error);
+
+    fetch(`/api/despesas/${filterMonth}`)
+      .then(res => res.ok ? res.json() : null)
+      .then(data => {
+        if (!Array.isArray(data)) return;
+        const sorted = [...data].sort((a, b) => {
+          const statusA = a.status === 'parcial' ? 'pendente' : a.status;
+          const statusB = b.status === 'parcial' ? 'pendente' : b.status;
+          
+          if (statusA !== statusB) return statusA === 'pendente' ? -1 : 1;
+          if (statusA === 'pendente') return String(a.vencimento || '').localeCompare(String(b.vencimento || ''));
+          
+          const dateA = a.data_pagamento || '1970-01-01T00:00:00';
+          const dateB = b.data_pagamento || '1970-01-01T00:00:00';
+          const cmp = String(dateB).localeCompare(String(dateA));
+          if (cmp !== 0) return cmp;
+          return String(b.id).localeCompare(String(a.id));
+        });
+        setDespesas(sorted);
+      })
+      .catch(console.error);
+
+    fetch(`/api/pending_all`)
+      .then(res => res.ok ? res.json() : null)
+      .then(data => {
+        if (Array.isArray(data)) setGlobalPending(data);
+      })
+      .catch(console.error);
+
+    fetch(`/api/receitas/${filterMonth}`)
+      .then(res => res.ok ? res.json() : null)
+      .then(data => {
+        if (data && Array.isArray(data.receitas)) {
+          setReceitas({ receitas: data.receitas, uber_total: Number(data.uber_total) || 0 });
+        }
+      })
+      .catch(console.error);
+
+    fetch(`/api/contas_fixas`)
+      .then(res => res.ok ? res.json() : null)
+      .then(data => { if (Array.isArray(data)) setContasFixas(data); })
+      .catch(console.error);
+
+    fetch(`/api/receitas_fixas`)
+      .then(res => res.ok ? res.json() : null)
+      .then(data => {
+        if (Array.isArray(data)) setReceitasFixas(data);
+      })
+      .catch(console.error);
+
+    fetch(`/api/cards`)
+      .then(res => res.ok ? res.json() : null)
+      .then(data => { if (Array.isArray(data)) setCards(data); })
+      .catch(console.error);
+
+    fetch(`/api/settings`)
+      .then(res => res.ok ? res.json() : null)
+      .then(data => {
+        if (data && !data.error && Object.keys(data).length > 0) setSettings(data);
+      })
+      .catch(console.error);
+
+    fetch(`/api/relief/${filterMonth}`)
+      .then(res => res.ok ? res.json() : null)
+      .then(data => {
+        if (!Array.isArray(data)) return;
+        setReliefDataState({
+          labels: data.map(r => {
+            const [y, m] = String(r.month || '').split('-');
+            return y && m ? `${m}/${y}` : String(r.month || '');
+          }),
+          data: data.map(r => Number(r.total) || 0)
+        });
+      })
+      .catch(console.error);
+
+    fetch(`/api/monthly_goals/${filterMonth}`)
+      .then(res => res.ok ? res.json() : null)
+      .then(data => { if (data && !data.error) setMonthlyGoal(data); })
+      .catch(console.error);
   };
   useEffect(() => {
     fetchData();
@@ -556,13 +604,18 @@ export default function App() {
   const percentConsumed = dashboard.receitasRecebidas > 0 ? Math.min((dashboard.despesasPagas / dashboard.receitasRecebidas) * 100, 100) : 0;
 
   // Cálculos Avançados para os Gráficos
-  const receitasDavi = receitas.receitas.filter(r => r.responsavel === 'Davi').reduce((acc, curr) => acc + curr.valor, 0) + receitas.uber_total;
-  const receitasTotais = receitas.receitas.reduce((acc, curr) => acc + curr.valor, 0) + receitas.uber_total;
-  const despesasTotaisMes = despesas.reduce((acc, curr) => acc + curr.valor, 0); 
-  const uberLucroMes = receitas.uber_total;
+  const receitasList = Array.isArray(receitas?.receitas) ? receitas.receitas : [];
+  const uberLucroMes = Number(receitas?.uber_total) || 0;
+  const despesasList = Array.isArray(despesas) ? despesas : [];
+  const cardsList = Array.isArray(cards) ? cards : [];
+  const contasFixasList = Array.isArray(contasFixas) ? contasFixas : [];
 
-  const metaPessoal = monthlyGoal.meta_pessoal ?? (parseFloat(settings.meta_faturamento_pessoal) || 5000);
-  const metaUber = monthlyGoal.meta_uber ?? (parseFloat(settings.meta_mes_uber) || 2500);
+  const receitasDavi = receitasList.filter(r => r.responsavel === 'Davi').reduce((acc, curr) => acc + (Number(curr.valor) || 0), 0) + uberLucroMes;
+  const receitasTotais = receitasList.reduce((acc, curr) => acc + (Number(curr.valor) || 0), 0) + uberLucroMes;
+  const despesasTotaisMes = despesasList.reduce((acc, curr) => acc + (Number(curr.valor) || 0), 0);
+
+  const metaPessoal = monthlyGoal?.meta_pessoal ?? (parseFloat(settings.meta_faturamento_pessoal) || 5000);
+  const metaUber = monthlyGoal?.meta_uber ?? (parseFloat(settings.meta_mes_uber) || 2500);
 
   // Cálculos Dinâmicos Uber
   const jornadaSemanalUber = parseInt(settings.jornada_semanal_uber) || 5;
@@ -582,18 +635,21 @@ export default function App() {
       metaUberSemanalDinamica = faltaFaturarUber / semanasRestantes;
       metaUberDiariaDinamica = metaUberSemanalDinamica / jornadaSemanalUber;
     }
-  } else {
+  } else if (isValidMonthStr(filterMonth)) {
     const [anoStr, mesStr] = filterMonth.split('-');
-    const diasNoMes = new Date(parseInt(anoStr), parseInt(mesStr), 0).getDate();
-    const semanasNoMes = diasNoMes / 7;
-    metaUberSemanalDinamica = metaUber / semanasNoMes;
-    metaUberDiariaDinamica = metaUberSemanalDinamica / jornadaSemanalUber;
+    const diasNoMes = new Date(parseInt(anoStr, 10), parseInt(mesStr, 10), 0).getDate();
+    const semanasNoMes = diasNoMes > 0 ? diasNoMes / 7 : 0;
+    if (semanasNoMes > 0) {
+      metaUberSemanalDinamica = metaUber / semanasNoMes;
+      metaUberDiariaDinamica = metaUberSemanalDinamica / jornadaSemanalUber;
+    }
   }
   
   const zeroAZeroProgress = despesasTotaisMes > 0 ? Math.min((receitasTotais / despesasTotaisMes) * 100, 100) : 100;
 
-  const despesasPorCategoria = despesas.reduce((acc, curr) => {
-    acc[curr.categoria] = (acc[curr.categoria] || 0) + curr.valor;
+  const despesasPorCategoria = despesasList.reduce((acc, curr) => {
+    const cat = curr.categoria || 'Outros';
+    acc[cat] = (acc[cat] || 0) + (Number(curr.valor) || 0);
     return acc;
   }, {});
   
@@ -665,18 +721,19 @@ export default function App() {
     (Array.isArray(globalPending) ? globalPending : []).forEach(d => {
       if (!d.vencimento) return;
       const navMonth = d.vencimento.substring(0, 7);
+      const valorFmt = (Number(d.valor) || 0).toFixed(2);
       if (d.vencimento < todayStr) {
         notifs.push({
           id: `atraso-${d.id}`, type: 'error', icon: AlertTriangle,
           title: 'Conta Atrasada',
-          description: `${d.nome} (R$ ${d.valor.toFixed(2)}) venceu dia ${d.vencimento.split('-').reverse().join('/')}.`,
+          description: `${d.nome} (R$ ${valorFmt}) venceu dia ${d.vencimento.split('-').reverse().join('/')}.`,
           action: () => { setIsNotificationsOpen(false); setFilterMonth(navMonth); setCurrentPage('payables'); }
         });
       } else if (d.vencimento === todayStr) {
         notifs.push({
           id: `hoje-${d.id}`, type: 'warning', icon: Calendar,
           title: 'Vencimento Hoje',
-          description: `${d.nome} vence hoje! Valor: R$ ${d.valor.toFixed(2)}.`,
+          description: `${d.nome} vence hoje! Valor: R$ ${valorFmt}.`,
           action: () => { setIsNotificationsOpen(false); setFilterMonth(navMonth); setCurrentPage('payables'); }
         });
       }
@@ -698,7 +755,7 @@ export default function App() {
     }
 
     // 3. Fechamento de Fatura do Cartão
-    cards.forEach(card => {
+    cardsList.forEach(card => {
       if (parseInt(card.closing_day, 10) === todayDay) {
         notifs.push({
           id: `card-${card.id}`, type: 'info', icon: CreditCard,
@@ -720,13 +777,13 @@ export default function App() {
     }
     
     // 5. Meta do Uber Atingida (Mensal)
-    const metaUber = parseFloat(settings.meta_uber || 0);
-    const uberLucro = receitas.uber_total || 0;
-    if (metaUber > 0 && uberLucro >= metaUber) {
+    const metaUberNotif = parseFloat(settings.meta_uber || 0);
+    const uberLucro = Number(receitas?.uber_total) || 0;
+    if (metaUberNotif > 0 && uberLucro >= metaUberNotif) {
       notifs.push({
         id: 'meta-uber', type: 'success', icon: Trophy,
         title: 'Meta do Uber Atingida! 🏆',
-        description: `Você bateu a meta mensal de R$ ${metaUber.toFixed(2)}.`,
+        description: `Você bateu a meta mensal de R$ ${metaUberNotif.toFixed(2)}.`,
         action: () => { setIsNotificationsOpen(false); setCurrentPage('uber'); }
       });
     }
@@ -809,7 +866,15 @@ export default function App() {
               <input 
                 type="month" 
                 value={filterMonth} 
-                onChange={(e) => setFilterMonth(e.target.value)}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  if (isValidMonthStr(val)) {
+                    setFilterMonth(val);
+                  } else if (!val) {
+                    const now = new Date();
+                    setFilterMonth(`${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`);
+                  }
+                }}
                 className="outline-none text-gray-700 font-medium bg-transparent cursor-pointer"
               />
             </div>
@@ -966,7 +1031,7 @@ export default function App() {
                     <div className="w-32 h-32 relative mb-2">
                       <Doughnut data={uberDonut} options={{ cutout: '75%', maintainAspectRatio: false, plugins: { legend: { display: false }, tooltip: { enabled: true } } }} />
                       <div className="absolute inset-0 flex items-center justify-center flex-col">
-                        <span className="text-sm font-bold text-gray-800">{Math.min((uberLucroMes/metaUber)*100, 100).toFixed(0)}%</span>
+                        <span className="text-sm font-bold text-gray-800">{metaUber > 0 ? Math.min((uberLucroMes / metaUber) * 100, 100).toFixed(0) : 0}%</span>
                       </div>
                     </div>
                     <div className="text-xs text-gray-500 text-center mb-4">
@@ -995,7 +1060,7 @@ export default function App() {
                   <div className="w-32 h-32 relative">
                     <Doughnut data={personalDonut} options={{ cutout: '75%', maintainAspectRatio: false, plugins: { legend: { display: false }, tooltip: { enabled: true } } }} />
                     <div className="absolute inset-0 flex items-center justify-center flex-col">
-                      <span className="text-sm font-bold text-[#C87941]">{Math.min((receitasDavi/metaPessoal)*100, 100).toFixed(0)}%</span>
+                      <span className="text-sm font-bold text-[#C87941]">{metaPessoal > 0 ? Math.min((receitasDavi / metaPessoal) * 100, 100).toFixed(0) : 0}%</span>
                     </div>
                   </div>
                   <div className="mt-4 text-xs text-gray-500 text-center">
@@ -1173,7 +1238,7 @@ export default function App() {
                               )
                             )}
                           </td>
-                          <td className={`py-4 px-6 text-sm ${isPaid ? 'line-through text-gray-400' : 'text-gray-600'}`}>{d.vencimento.split('-').reverse().join('/')}</td>
+                          <td className={`py-4 px-6 text-sm ${isPaid ? 'line-through text-gray-400' : 'text-gray-600'}`}>{d.vencimento ? d.vencimento.split('-').reverse().join('/') : '-'}</td>
                           <td className={`py-4 px-6 font-medium ${isPaid ? 'line-through text-gray-400' : 'text-gray-800'}`}>{d.nome} {d.fixa_id && <span className="ml-2 text-[10px] bg-gray-100 text-gray-500 px-2 py-0.5 rounded-full">FIXA</span>}</td>
                           <td className={`py-4 px-6 ${isPaid ? 'opacity-50' : ''}`}>
                             <span className="whitespace-nowrap inline-block text-[10px] px-2 py-1 rounded border bg-gray-50 border-gray-200 text-gray-600 uppercase tracking-wider font-medium">
@@ -1212,7 +1277,7 @@ export default function App() {
               <div className="flex justify-between items-center mb-6">
                 <div>
                   <p className="text-gray-500 font-light">Suas entradas e agregação inteligente do Uber Hub.</p>
-                  <p className="text-2xl font-bold text-[#7A8B76] mt-1">Total: {formatCurrency(receitas.receitas.reduce((acc, r) => acc + r.valor, 0) + receitas.uber_total)}</p>
+                  <p className="text-2xl font-bold text-[#7A8B76] mt-1">Total: {formatCurrency(receitasList.reduce((acc, r) => acc + (Number(r.valor) || 0), 0) + uberLucroMes)}</p>
                 </div>
                 <button onClick={openNewReceitaModal} className={`${colors.action} text-white px-6 py-2.5 rounded-md font-medium shadow-sm transition-all text-sm tracking-wide`}>+ Nova Receita</button>
               </div>
@@ -1228,17 +1293,17 @@ export default function App() {
                   </thead>
                   <tbody>
                     <tr className="border-b-2 border-gray-100 bg-[#7A8B76]/5">
-                      <td className="py-5 px-6 text-sm text-gray-600 font-medium capitalize">{new Date(filterMonth + '-01T00:00:00').toLocaleString('pt-BR', { month: 'long' })}</td>
+                      <td className="py-5 px-6 text-sm text-gray-600 font-medium capitalize">{isValidMonthStr(filterMonth) ? new Date(filterMonth + '-01T00:00:00').toLocaleString('pt-BR', { month: 'long' }) : '-'}</td>
                       <td className="py-5 px-6 font-bold text-gray-800 flex items-center">
                         <Car className={`w-5 h-5 mr-3 ${colors.positive}`} /> Uber 
                         <span className="ml-3 text-xs bg-white border border-gray-200 text-gray-500 px-2 py-1 rounded shadow-sm font-normal">Automático</span>
                       </td>
-                      <td className={`py-5 px-6 text-right font-bold ${colors.positive}`}>{formatCurrency(receitas.uber_total)}</td>
+                      <td className={`py-5 px-6 text-right font-bold ${colors.positive}`}>{formatCurrency(uberLucroMes)}</td>
                       <td className="py-5 px-6 text-center text-gray-400 text-sm">--</td>
                     </tr>
-                    {receitas.receitas.map(r => (
+                    {receitasList.map(r => (
                       <tr key={r.id} className="border-b border-gray-50 hover:bg-gray-50/50 transition-colors">
-                        <td className="py-4 px-6 text-sm text-gray-600">{r.data.split('-').reverse().join('/')}</td>
+                        <td className="py-4 px-6 text-sm text-gray-600">{r.data ? r.data.split('-').reverse().join('/') : '-'}</td>
                         <td className="py-4 px-6 font-medium text-gray-800">
                           {r.nome}
                           {r.responsavel && <span className="ml-2 text-[10px] bg-gray-100 text-gray-500 px-2 py-0.5 rounded-full uppercase tracking-widest">{r.responsavel}</span>}
@@ -1263,7 +1328,7 @@ export default function App() {
               <div className="flex justify-between items-center mb-6">
                 <div>
                   <p className="text-gray-500 font-light">Contas que se repetem todo mês. Elas são projetadas automaticamente.</p>
-                  <p className="text-2xl font-bold text-[#A35C5C] mt-1">Total Estimado: {formatCurrency(contasFixas.reduce((acc, c) => acc + (c.valor_estimado || 0), 0))}</p>
+                  <p className="text-2xl font-bold text-[#A35C5C] mt-1">Total Estimado: {formatCurrency(contasFixasList.reduce((acc, c) => acc + (c.valor_estimado || 0), 0))}</p>
                 </div>
                 <button onClick={openNewFixaModal} className={`${colors.action} text-white px-6 py-2.5 rounded-md font-medium shadow-sm transition-all text-sm tracking-wide`}>+ Configurar Conta Fixa</button>
               </div>
@@ -1279,7 +1344,7 @@ export default function App() {
                     </tr>
                   </thead>
                   <tbody>
-                    {contasFixas.map(fixa => (
+                    {contasFixasList.map(fixa => (
                       <tr key={fixa.id} className="border-b border-gray-50 hover:bg-gray-50/50 transition-colors">
                         <td className="py-4 px-6 font-medium text-gray-800">{fixa.nome}</td>
                         <td className="py-4 px-6 text-sm text-gray-600">Dia {fixa.dia_vencimento}</td>

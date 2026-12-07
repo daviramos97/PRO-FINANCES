@@ -16,6 +16,9 @@ export async function openDb() {
     filename: dbPath,
     driver: sqlite3.Database
   });
+
+  // Evita erros SQLITE_BUSY em requisições simultâneas ou durante sincronização do Google Drive
+  await dbInstance.exec('PRAGMA busy_timeout = 5000;');
   
   return dbInstance;
 }

@@ -19,7 +19,7 @@ const ReportsHub = ({ globalSettings, globalDashboard, globalReliefData, formatC
 
   // Fetch preview data when month changes
   useEffect(() => {
-    if (!selectedMonth) return;
+    if (!selectedMonth || !/^\d{4}-(0[1-9]|1[0-2])$/.test(selectedMonth)) return;
     const fetchPreview = async () => {
       try {
         const [dashRes, despRes, recRes] = await Promise.all([
@@ -27,10 +27,13 @@ const ReportsHub = ({ globalSettings, globalDashboard, globalReliefData, formatC
           fetch(`/api/despesas/${selectedMonth}`),
           fetch(`/api/receitas/${selectedMonth}`)
         ]);
+        if (!dashRes.ok || !despRes.ok || !recRes.ok) return;
         const dash = await dashRes.json();
         const despesas = await despRes.json();
         const receitas = await recRes.json();
-        setPreviewData({ dash, despesas, receitas });
+        if (Array.isArray(despesas) && receitas && Array.isArray(receitas.receitas)) {
+          setPreviewData({ dash, despesas, receitas });
+        }
       } catch (e) {
         console.error("Erro ao carregar preview", e);
       }

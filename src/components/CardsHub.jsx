@@ -24,28 +24,44 @@ export default function CardsHub({ filterMonth, fetchGlobalData, colors, formatC
   const [newPurchase, setNewPurchase] = useState({ id: null, description: '', amount: '', purchase_date: '', installments: 1 });
   const [cardForm, setCardForm] = useState({ id: null, name: '', limit_amount: '', closing_day: 10, due_day: 20, color: '#000000' });
 
+  const isValidMonth = (val) => typeof val === 'string' && /^\d{4}-(0[1-9]|1[0-2])$/.test(val);
+
   const fetchCards = async () => {
-    const res = await fetch('http://localhost:4006/api/cards');
-    const data = await res.json();
-    setCards(data);
-    if (data.length > 0 && !selectedCardId) {
-      setSelectedCardId(data[0].id);
-    } else if (data.length === 0) {
-      setSelectedCardId(null);
-      setInvoiceData(null);
+    try {
+      const res = await fetch('/api/cards');
+      if (!res.ok) return;
+      const data = await res.json();
+      if (!Array.isArray(data)) return;
+      setCards(data);
+      if (data.length > 0 && !selectedCardId) {
+        setSelectedCardId(data[0].id);
+      } else if (data.length === 0) {
+        setSelectedCardId(null);
+        setInvoiceData(null);
+      }
+    } catch (e) {
+      console.error("Erro ao buscar cartões", e);
     }
   };
 
   const fetchInvoice = async () => {
-    if (!selectedCardId) return;
-    const res = await fetch(`http://localhost:4006/api/cards/${selectedCardId}/invoice/${invoiceMonth}`);
-    const data = await res.json();
-    setInvoiceData(data);
+    if (!selectedCardId || !isValidMonth(invoiceMonth)) return;
+    try {
+      const res = await fetch(`/api/cards/${selectedCardId}/invoice/${invoiceMonth}`);
+      if (res.ok) {
+        const data = await res.json();
+        if (data && data.card) setInvoiceData(data);
+      }
+    } catch (e) {
+      console.error("Erro ao buscar fatura", e);
+    }
     
     try {
-      const resProj = await fetch(`http://localhost:4006/api/cards/${selectedCardId}/projection/${invoiceMonth}`);
-      const dataProj = await resProj.json();
-      setProjectionData(dataProj);
+      const resProj = await fetch(`/api/cards/${selectedCardId}/projection/${invoiceMonth}`);
+      if (resProj.ok) {
+        const dataProj = await resProj.json();
+        if (Array.isArray(dataProj)) setProjectionData(dataProj);
+      }
     } catch (e) {
       console.error("Erro ao buscar projeção", e);
     }
@@ -56,11 +72,15 @@ export default function CardsHub({ filterMonth, fetchGlobalData, colors, formatC
   }, []);
 
   useEffect(() => {
+    if (!isValidMonth(filterMonth)) return;
     const fetchNextTotal = async () => {
       try {
-        const res = await fetch(`http://localhost:4006/api/cards/total_next_month/${filterMonth}`);
+        const res = await fetch(`/api/cards/total_next_month/${filterMonth}`);
+        if (!res.ok) return;
         const data = await res.json();
-        setNextMonthTotal({ month: data.target_month, total: data.total });
+        if (data && data.target_month) {
+          setNextMonthTotal({ month: data.target_month, total: Number(data.total) || 0 });
+        }
       } catch (e) {
         console.error("Erro ao buscar total geral do mês seguinte", e);
       }
@@ -69,7 +89,9 @@ export default function CardsHub({ filterMonth, fetchGlobalData, colors, formatC
   }, [filterMonth, cards]);
 
   useEffect(() => {
-    setInvoiceMonth(filterMonth);
+    if (isValidMonth(filterMonth)) {
+      setInvoiceMonth(filterMonth);
+    }
   }, [filterMonth]);
 
   useEffect(() => {

@@ -1,6 +1,6 @@
 import React, { useState, useMemo, useEffect } from 'react';
 import { 
-  Car, TrendingUp, DollarSign, Clock, MapPin, Wrench, Edit3, Trash2, Trophy, AlertTriangle, CheckCircle, Save, X, Filter, User
+  Car, TrendingUp, DollarSign, Clock, MapPin, Wrench, Edit3, Trash2, Trophy, AlertTriangle, CheckCircle, Save, X, Filter, User, Search, RotateCcw, Eye, Calendar
 } from 'lucide-react';
 import { 
   BarChart, Bar, LineChart, Line, AreaChart, Area, ScatterChart, Scatter, PieChart, Pie, Cell,
@@ -9,6 +9,28 @@ import {
 import { startOfMonth, endOfMonth, eachDayOfInterval, format, parseISO, isSameDay, startOfWeek, endOfWeek } from 'date-fns';
 import { ptBR } from 'date-fns/locale';
 
+const isValidMonthStr = (val) => typeof val === 'string' && /^\d{4}-(0[1-9]|1[0-2])$/.test(val);
+
+const getTodayLocalISO = () => {
+  const now = new Date();
+  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+};
+
+const addOneMonth = (mesAno) => {
+  if (!isValidMonthStr(mesAno)) return mesAno;
+  const [y, m] = mesAno.split('-').map(Number);
+  if (m === 12) return `${y + 1}-01`;
+  return `${y}-${String(m + 1).padStart(2, '0')}`;
+};
+
+const normalizeSearchText = (str) =>
+  String(str || '')
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '');
+
+const DIAS_SEMANA_PT = ['Domingo', 'Segunda-feira', 'Terça-feira', 'Quarta-feira', 'Quinta-feira', 'Sexta-feira', 'Sábado'];
+
 export default function UberHub({ fetchGlobalData, colors, formatCurrency, globalMonth, settings, metaUberDiaria, metaUberSemanal, lucroMes }) {
   const [activeTab, setActiveTab] = useState(() => localStorage.getItem('uberhub_activeTab') || 'performance');
   const [historicalGasPerc, setHistoricalGasPerc] = useState(0);
@@ -16,11 +38,11 @@ export default function UberHub({ fetchGlobalData, colors, formatCurrency, globa
   // Fetch all-time data once to calculate historical gas percentage
   useEffect(() => {
     fetch('/api/uber_logs') // Without filters, it returns all time logs
-      .then(res => res.json())
+      .then(res => res.ok ? res.json() : null)
       .then(data => {
-        if (data && data.length > 0) {
-          const totalB = data.reduce((acc, log) => acc + log.valor_bruto, 0);
-          const totalC = data.reduce((acc, log) => acc + (log.combustivel || 0), 0);
+        if (Array.isArray(data) && data.length > 0) {
+          const totalB = data.reduce((acc, log) => acc + (Number(log.valor_bruto) || 0), 0);
+          const totalC = data.reduce((acc, log) => acc + (Number(log.combustivel) || 0), 0);
           if (totalB > 0) {
             setHistoricalGasPerc(totalC / totalB);
           }
@@ -37,20 +59,46 @@ export default function UberHub({ fetchGlobalData, colors, formatCurrency, globa
   const [shiftToNextMonth, setShiftToNextMonth] = useState(() => localStorage.getItem('uberhub_shiftToNextMonth') === 'true');
   const [uberLogs, setUberLogs] = useState([]);
   const [filterType, setFilterType] = useState('month'); // 'month', 'range', 'all'
-  const [localMonth, setLocalMonth] = useState(globalMonth);
+  const [localMonth, setLocalMonth] = useState(isValidMonthStr(globalMonth) ? globalMonth : getTodayLocalISO().substring(0, 7));
   const [startDate, setStartDate] = useState(new Date(new Date().getFullYear(), new Date().getMonth(), 1).toISOString().split('T')[0]);
   const [endDate, setEndDate] = useState(new Date(new Date().getFullYear(), new Date().getMonth() + 1, 0).toISOString().split('T')[0]);
+  const [searchQuery, setSearchQuery] = useState('');
+
+  // FLOATING TOAST STATE (pós-cadastro / edição na jornada)
+  const TOAST_DURATION_MS = 5000;
+  const [recentToast, setRecentToast] = useState(null);
+  const [toastRemainingMs, setToastRemainingMs] = useState(TOAST_DURATION_MS);
+  const [isToastHovered, setIsToastHovered] = useState(false);
+  const [isUndoingToast, setIsUndoingToast] = useState(false);
+  const [highlightedLogId, setHighlightedLogId] = useState(null);
+
+  useEffect(() => {
+    if (!recentToast || isToastHovered || isUndoingToast) return;
+    const interval = setInterval(() => {
+      setToastRemainingMs(prev => {
+        if (prev <= 50) {
+          setRecentToast(null);
+          return 0;
+        }
+        return prev - 50;
+      });
+    }, 50);
+    return () => clearInterval(interval);
+  }, [recentToast, isToastHovered, isUndoingToast]);
 
   // LOCAL FETCH
   const fetchLocalLogs = async () => {
     try {
       let url = '/api/uber_logs';
       if (filterType === 'month') {
+        if (!isValidMonthStr(localMonth)) return;
         url += `?mes_ano=${localMonth}`;
       } else if (filterType === 'range') {
+        if (!startDate || !endDate) return;
         url += `?start=${startDate}&end=${endDate}`;
       }
       const res = await fetch(url);
+      if (!res.ok) return;
       const data = await res.json();
       if (Array.isArray(data)) {
         setUberLogs(data);
@@ -70,7 +118,7 @@ export default function UberHub({ fetchGlobalData, colors, formatCurrency, globa
 
   // Atualizar `localMonth` se `globalMonth` mudar (opcional, mas bom pra manter sinergia inicial)
   useEffect(() => {
-    if (filterType === 'month') {
+    if (filterType === 'month' && isValidMonthStr(globalMonth)) {
       setLocalMonth(globalMonth);
     }
   }, [globalMonth]);
@@ -81,9 +129,70 @@ export default function UberHub({ fetchGlobalData, colors, formatCurrency, globa
   const [editingId, setEditingId] = useState(null);
   const [deleteId, setDeleteId] = useState(null);
   const [form, setForm] = useState({
-    data: new Date().toISOString().split('T')[0], aplicativo: 'Uber', corridas: '', km: '', km_inicial: '', km_final: '', tempo_online: '00:00',
+    data: getTodayLocalISO(), aplicativo: 'Uber', corridas: '', km: '', km_inicial: '', km_final: '', tempo_online: '00:00',
     valor_bruto: '', combustivel: '', manutencao: '', bonus: '', gorjeta: ''
   });
+
+  // LISTAGEM FILTRADA PELA BARRA DE PESQUISA
+  const filteredUberLogs = useMemo(() => {
+    const sorted = [...uberLogs].sort((a, b) => {
+      const dateCmp = String(b.data || '').localeCompare(String(a.data || ''));
+      if (dateCmp !== 0) return dateCmp;
+      return (Number(b.id) || 0) - (Number(a.id) || 0);
+    });
+
+    const trimmed = searchQuery.trim();
+    if (!trimmed) return sorted;
+
+    const tokens = normalizeSearchText(trimmed).split(/\s+/).filter(Boolean);
+
+    return sorted.filter(log => {
+      const dateStr = String(log.data || '');
+      const [y, m, d] = dateStr.split('-');
+      const brDate = (y && m && d) ? `${d}/${m}/${y}` : '';
+      const brDayMonth = (m && d) ? `${d}/${m}` : '';
+      const brMonthYear = (y && m) ? `${m}/${y}` : '';
+      let dayOfWeek = '';
+      if (y && m && d) {
+        const dt = new Date(parseInt(y, 10), parseInt(m, 10) - 1, parseInt(d, 10));
+        if (!isNaN(dt.getTime())) dayOfWeek = DIAS_SEMANA_PT[dt.getDay()] || '';
+      }
+
+      const mesRef = String(log.mes_referencia || '');
+      const mesRefBr = mesRef.includes('-') ? mesRef.split('-').reverse().join('/') : '';
+
+      const numVariants = (val) => {
+        const n = Number(val) || 0;
+        const fixed = n.toFixed(2);
+        return `${n} ${fixed} ${fixed.replace('.', ',')} ${String(n).replace('.', ',')}`;
+      };
+
+      const haystack = normalizeSearchText([
+        dateStr,
+        brDate,
+        brDayMonth,
+        brMonthYear,
+        dayOfWeek,
+        mesRef,
+        mesRefBr,
+        log.aplicativo,
+        `${log.corridas} corridas viagens`,
+        `${log.km} km`,
+        log.km_inicial ? `${log.km_inicial}` : '',
+        log.km_final ? `${log.km_final}` : '',
+        log.tempo_online,
+        numVariants(log.valor_bruto),
+        numVariants(log.lucro_liquido),
+        numVariants(log.combustivel),
+        numVariants(log.manutencao),
+        numVariants(log.bonus),
+        numVariants(log.gorjeta),
+        numVariants((Number(log.combustivel) || 0) + (Number(log.manutencao) || 0)),
+      ].join(' '));
+
+      return tokens.every(tok => haystack.includes(tok));
+    });
+  }, [uberLogs, searchQuery]);
 
   // INFINITE SCROLL STATE
   const [visibleCount, setVisibleCount] = useState(10);
@@ -104,12 +213,12 @@ export default function UberHub({ fetchGlobalData, colors, formatCurrency, globa
     return () => {
       if (observerTarget.current) observer.unobserve(observerTarget.current);
     };
-  }, [observerTarget, uberLogs]);
+  }, [observerTarget, filteredUberLogs]);
 
-  // RESET SCROLL ON FILTER CHANGE
+  // RESET SCROLL ON FILTER OR SEARCH CHANGE
   useEffect(() => {
     setVisibleCount(10);
-  }, [filterType, localMonth, startDate, endDate]);
+  }, [filterType, localMonth, startDate, endDate, searchQuery]);
 
   const previewLucro = useMemo(() => {
     const bruto = parseFloat(form.valor_bruto) || 0;
@@ -205,45 +314,148 @@ export default function UberHub({ fetchGlobalData, colors, formatCurrency, globa
   }, [shiftToNextMonth]);
 
   // ACTIONS
+  const triggerHighlight = (logId) => {
+    if (!logId) return;
+    setHighlightedLogId(logId);
+    setTimeout(() => {
+      setHighlightedLogId(prev => (prev === logId ? null : prev));
+    }, 4500);
+  };
+
   const handleSave = async (e) => {
     e.preventDefault();
     
     let mes_ref = form.data.substring(0, 7);
-    if (shiftToNextMonth) {
-      const dateObj = new Date(form.data + 'T00:00:00');
-      dateObj.setMonth(dateObj.getMonth() + 1);
-      mes_ref = dateObj.toISOString().substring(0, 7);
+    if (shiftToNextMonth && isValidMonthStr(mes_ref)) {
+      mes_ref = addOneMonth(mes_ref);
     }
     
     const payload = { ...form, mes_referencia: mes_ref };
+    const isEdit = Boolean(editingId);
+    const previousLog = isEdit ? (uberLogs.find(l => l.id === editingId) || null) : null;
 
-    if(editingId) {
-      await fetch(`/api/uber_logs/${editingId}`, {
+    let resData = null;
+    if (isEdit) {
+      const res = await fetch(`/api/uber_logs/${editingId}`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload)
       });
+      if (res.ok) resData = await res.json();
     } else {
-      await fetch('/api/uber_logs', {
+      const res = await fetch('/api/uber_logs', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload)
       });
+      if (res.ok) resData = await res.json();
     }
+
+    const savedLog = resData?.log || {
+      id: resData?.id || editingId,
+      data: form.data,
+      aplicativo: form.aplicativo,
+      corridas: Number(form.corridas) || 0,
+      km: Number(form.km) || 0,
+      km_inicial: Number(form.km_inicial) || 0,
+      km_final: Number(form.km_final) || 0,
+      tempo_online: form.tempo_online,
+      valor_bruto: parseFloat(form.valor_bruto) || 0,
+      combustivel: parseFloat(form.combustivel) || 0,
+      manutencao: parseFloat(form.manutencao) || 0,
+      bonus: parseFloat(form.bonus) || 0,
+      gorjeta: parseFloat(form.gorjeta) || 0,
+      lucro_liquido: resData?.lucro_liquido ?? previewLucro,
+      mes_referencia: mes_ref
+    };
+
+    const visibleInCurrentFilter =
+      filterType === 'all' ||
+      (filterType === 'month' && savedLog.mes_referencia === localMonth) ||
+      (filterType === 'range' && savedLog.data >= startDate && savedLog.data <= endDate);
+
     setEditingId(null);
     setIsModalOpen(false);
     setForm({
-      data: new Date().toISOString().split('T')[0], aplicativo: 'Uber', corridas: '', km: '', tempo_online: '00:00',
+      data: getTodayLocalISO(), aplicativo: 'Uber', corridas: '', km: '', km_inicial: '', km_final: '', tempo_online: '00:00',
       valor_bruto: '', combustivel: '', manutencao: '', bonus: '', gorjeta: ''
     });
+
+    setToastRemainingMs(TOAST_DURATION_MS);
+    setIsToastHovered(false);
+    setRecentToast({
+      log: savedLog,
+      mode: isEdit ? 'edit' : 'create',
+      previousLog,
+      visibleInCurrentFilter
+    });
+    if (visibleInCurrentFilter) {
+      triggerHighlight(savedLog.id);
+    }
+
     fetchLocalLogs();
     fetchGlobalData(); // Atualiza painel e Dashboard Principal
+  };
+
+  const handleUndoRecentToast = async () => {
+    if (!recentToast?.log?.id || isUndoingToast) return;
+    setIsUndoingToast(true);
+    try {
+      if (recentToast.mode === 'create') {
+        await fetch(`/api/uber_logs/${recentToast.log.id}`, { method: 'DELETE' });
+        setRecentToast({
+          mode: 'info',
+          message: 'Registro desfeito e removido.'
+        });
+        setToastRemainingMs(2500);
+      } else if (recentToast.mode === 'edit' && recentToast.previousLog) {
+        const prev = recentToast.previousLog;
+        await fetch(`/api/uber_logs/${prev.id}`, {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(prev)
+        });
+        setRecentToast({
+          mode: 'info',
+          message: 'Alteração desfeita com sucesso.'
+        });
+        setToastRemainingMs(2500);
+      }
+      fetchLocalLogs();
+      fetchGlobalData();
+    } catch (err) {
+      console.error('Erro ao desfazer jornada:', err);
+    } finally {
+      setIsUndoingToast(false);
+    }
+  };
+
+  const handleViewRecentToast = () => {
+    if (!recentToast?.log) return;
+    const targetLog = recentToast.log;
+    setActiveTab('registro');
+    setSearchQuery('');
+    if (targetLog.mes_referencia && isValidMonthStr(targetLog.mes_referencia)) {
+      setFilterType('month');
+      setLocalMonth(targetLog.mes_referencia);
+    } else {
+      setFilterType('all');
+    }
+    triggerHighlight(targetLog.id);
+    setRecentToast(null);
+  };
+
+  const handleEditRecentToast = () => {
+    if (!recentToast?.log) return;
+    const targetLog = recentToast.log;
+    setRecentToast(null);
+    handleEdit(targetLog);
   };
 
   const handleOpenNewModal = () => {
     setEditingId(null);
     setForm({
-      data: new Date().toISOString().split('T')[0], aplicativo: 'Uber', corridas: '', km: '', km_inicial: '', km_final: '', tempo_online: '00:00',
+      data: getTodayLocalISO(), aplicativo: 'Uber', corridas: '', km: '', km_inicial: '', km_final: '', tempo_online: '00:00',
       valor_bruto: '', combustivel: '', manutencao: '', bonus: '', gorjeta: ''
     });
     setIsModalOpen(true);
@@ -315,9 +527,10 @@ export default function UberHub({ fetchGlobalData, colors, formatCurrency, globa
   // HEATMAP CALENDAR LOGIC (Apenas para meses)
   const heatmapDays = useMemo(() => {
     if (filterType !== 'month') return [];
-    if (!localMonth || !localMonth.includes('-')) return [];
+    if (!isValidMonthStr(localMonth)) return [];
     const [y, m] = localMonth.split('-');
-    const start = new Date(parseInt(y), parseInt(m)-1, 1);
+    const start = new Date(parseInt(y, 10), parseInt(m, 10) - 1, 1);
+    if (isNaN(start.getTime())) return [];
     const end = endOfMonth(start);
     const days = eachDayOfInterval({ start, end });
     
@@ -382,16 +595,18 @@ export default function UberHub({ fetchGlobalData, colors, formatCurrency, globa
   const metaUberSemanalProporcional = metaUberSemanal > 0 ? (metaUberSemanal / 7) * diasNaSemanaAtual : 0;
   
   const lucroSemanaAtual = uberLogs.reduce((acc, log) => {
+    if (!log.data) return acc;
     const dataLog = parseISO(log.data);
-    if (dataLog >= comecoSemana && dataLog <= fimSemana) {
-      return acc + log.lucro_liquido;
+    if (!isNaN(dataLog.getTime()) && dataLog >= comecoSemana && dataLog <= fimSemana) {
+      return acc + (Number(log.lucro_liquido) || 0);
     }
     return acc;
   }, 0);
   
   const percentualSemana = metaUberSemanalProporcional > 0 ? Math.min((lucroSemanaAtual / metaUberSemanalProporcional) * 100, 100) : 100;
   const percGasolina = historicalGasPerc > 0 ? historicalGasPerc : (metrics.totalBruto > 0 ? (metrics.totalCombustivel / metrics.totalBruto) : 0);
-  const alvoBrutoDiario = metaUberDiaria > 0 ? (metaUberDiaria / (1 - percGasolina)) : 0;
+  const safeGasPerc = Math.min(Math.max(percGasolina, 0), 0.95);
+  const alvoBrutoDiario = metaUberDiaria > 0 ? (metaUberDiaria / (1 - safeGasPerc)) : 0;
 
   return (
     <div className="space-y-6">
@@ -440,7 +655,19 @@ export default function UberHub({ fetchGlobalData, colors, formatCurrency, globa
 
         <div className="flex items-center">
           {filterType === 'month' && (
-            <input type="month" value={localMonth} onChange={e => setLocalMonth(e.target.value)} className="p-2 border border-gray-200 rounded-md text-sm text-gray-700 font-medium outline-none shadow-sm focus:border-[#C87941]" />
+            <input
+              type="month"
+              value={localMonth}
+              onChange={e => {
+                const val = e.target.value;
+                if (isValidMonthStr(val)) {
+                  setLocalMonth(val);
+                } else if (!val) {
+                  setLocalMonth(getTodayLocalISO().substring(0, 7));
+                }
+              }}
+              className="p-2 border border-gray-200 rounded-md text-sm text-gray-700 font-medium outline-none shadow-sm focus:border-[#C87941]"
+            />
           )}
           
           {filterType === 'range' && (
@@ -707,31 +934,105 @@ export default function UberHub({ fetchGlobalData, colors, formatCurrency, globa
         <div className="space-y-6 animate-fade-in">
           {/* Lado Direito Inteiro: Histórico em Cards */}
           <div className="w-full space-y-4">
-            <div className="flex justify-between items-center mb-4 px-1">
-              <h3 className="text-xs font-bold uppercase tracking-widest text-gray-400 flex items-center">
-                <TrendingUp className="w-4 h-4 mr-2"/> Histórico de Jornadas
-                <span className="ml-2 font-normal text-[10px] bg-gray-100 px-2 py-0.5 rounded text-gray-500 hidden md:inline-block">
+            <div className="flex flex-col md:flex-row md:justify-between md:items-center gap-3 mb-4 px-1">
+              <h3 className="text-xs font-bold uppercase tracking-widest text-gray-400 flex items-center flex-wrap gap-2">
+                <span className="flex items-center">
+                  <TrendingUp className="w-4 h-4 mr-2"/> Histórico de Jornadas
+                </span>
+                <span className="font-normal text-[10px] bg-gray-100 px-2 py-0.5 rounded text-gray-500">
                    {filterType === 'month' ? localMonth : filterType === 'all' ? 'Tudo' : `${startDate.split('-').reverse().join('/')} - ${endDate.split('-').reverse().join('/')}`}
                 </span>
+                {searchQuery.trim() && (
+                  <span className="font-semibold text-[10px] bg-[#C87941]/10 text-[#C87941] px-2 py-0.5 rounded normal-case tracking-normal">
+                    {filteredUberLogs.length} {filteredUberLogs.length === 1 ? 'resultado' : 'resultados'}
+                  </span>
+                )}
               </h3>
-              <button 
-                onClick={handleOpenNewModal} 
-                className="bg-[#2D2A26] hover:bg-[#1a1816] text-white text-xs font-medium py-2 px-4 rounded-md transition-colors shadow-sm flex items-center"
-              >
-                <Edit3 className="w-3 h-3 mr-2" /> Nova Jornada
-              </button>
+              <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5 w-full md:w-auto">
+                <div className="relative flex-1 sm:flex-initial">
+                  <Search className="w-4 h-4 text-gray-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <input
+                    type="text"
+                    placeholder="Pesquisar data, app, valor, km..."
+                    value={searchQuery}
+                    onChange={(e) => setSearchQuery(e.target.value)}
+                    className="pl-9 pr-8 py-2 bg-white border border-gray-200 rounded-md text-xs sm:text-sm text-gray-700 outline-none focus:border-[#C87941] focus:ring-1 focus:ring-[#C87941] w-full sm:w-64 transition-all shadow-sm"
+                  />
+                  {searchQuery && (
+                    <button
+                      type="button"
+                      onClick={() => setSearchQuery('')}
+                      title="Limpar pesquisa"
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-600 p-0.5"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+                </div>
+                <button 
+                  onClick={handleOpenNewModal} 
+                  className="bg-[#2D2A26] hover:bg-[#1a1816] text-white text-xs font-medium py-2 px-4 rounded-md transition-colors shadow-sm flex items-center justify-center shrink-0"
+                >
+                  <Edit3 className="w-3 h-3 mr-2" /> Nova Jornada
+                </button>
+              </div>
             </div>
+
+            {searchQuery.trim() && filterType !== 'all' && filteredUberLogs.length > 0 && (
+              <div className="flex items-center justify-between bg-gray-50 border border-gray-200/80 rounded-lg px-4 py-2 text-xs text-gray-500">
+                <span>Pesquisando apenas no período filtrado ({filterType === 'month' ? localMonth.split('-').reverse().join('/') : 'período customizado'}).</span>
+                <button
+                  type="button"
+                  onClick={() => setFilterType('all')}
+                  className="text-[#C87941] hover:underline font-semibold ml-3 shrink-0"
+                >
+                  Buscar em todo o histórico
+                </button>
+              </div>
+            )}
             
-            {uberLogs.length === 0 && (
+            {uberLogs.length === 0 ? (
               <div className="bg-white border border-gray-100 p-10 text-center rounded-xl shadow-sm">
                 <AlertTriangle className="w-8 h-8 text-gray-300 mx-auto mb-3" />
                 <p className="text-gray-500 text-sm">Nenhuma corrida registrada neste período.</p>
+                {searchQuery.trim() && filterType !== 'all' && (
+                  <button
+                    type="button"
+                    onClick={() => setFilterType('all')}
+                    className="mt-3 text-xs font-semibold text-[#C87941] hover:underline"
+                  >
+                    Buscar &ldquo;{searchQuery.trim()}&rdquo; em todo o histórico
+                  </button>
+                )}
               </div>
-            )}
+            ) : filteredUberLogs.length === 0 ? (
+              <div className="bg-white border border-gray-100 p-10 text-center rounded-xl shadow-sm">
+                <Search className="w-8 h-8 text-gray-300 mx-auto mb-3" />
+                <p className="text-gray-600 text-sm font-medium">Nenhuma corrida encontrada para &ldquo;{searchQuery.trim()}&rdquo;.</p>
+                <div className="mt-4 flex items-center justify-center gap-3">
+                  <button
+                    type="button"
+                    onClick={() => setSearchQuery('')}
+                    className="px-3.5 py-1.5 text-xs font-medium bg-gray-100 hover:bg-gray-200 text-gray-700 rounded-md transition-colors"
+                  >
+                    Limpar pesquisa
+                  </button>
+                  {filterType !== 'all' && (
+                    <button
+                      type="button"
+                      onClick={() => setFilterType('all')}
+                      className="px-3.5 py-1.5 text-xs font-medium bg-[#C87941] hover:bg-[#b06a39] text-white rounded-md transition-colors shadow-sm"
+                    >
+                      Buscar em todo o histórico
+                    </button>
+                  )}
+                </div>
+              </div>
+            ) : null}
 
             {/* Listagem Reversa Horizontal (Mais recentes primeiro) c/ limite visibleCount */}
             <div className="flex flex-col space-y-3">
-              {[...uberLogs].sort((a,b) => b.data.localeCompare(a.data)).slice(0, visibleCount).map(log => {
+              {filteredUberLogs.slice(0, visibleCount).map(log => {
                 
                 let hrs = 0;
                 if(log.tempo_online && log.tempo_online.includes(':')) {
@@ -741,9 +1042,15 @@ export default function UberHub({ fetchGlobalData, colors, formatCurrency, globa
                 const mediaHr = hrs > 0 ? (log.valor_bruto / hrs) : 0;
                 const mediaKm = log.km > 0 ? (log.valor_bruto / log.km) : 0;
                 const isWinner = mediaKm >= metaKm;
+                const isHighlighted = highlightedLogId === log.id;
 
                 return (
-                  <div key={log.id} className="bg-white border border-gray-100 rounded-xl p-4 shadow-sm hover:shadow-md transition-all flex flex-col md:flex-row md:items-center justify-between group gap-4 relative">
+                  <div
+                    key={log.id}
+                    className={`bg-white border rounded-xl p-4 shadow-sm hover:shadow-md transition-all flex flex-col md:flex-row md:items-center justify-between group gap-4 relative ${
+                      isHighlighted ? 'border-[#C87941] ring-2 ring-[#C87941]/30 bg-orange-50/20' : 'border-gray-100'
+                    }`}
+                  >
                     
                     {/* Lado Esquerdo: Ícone + Data + Infos Básicas */}
                     <div className="flex items-center space-x-4 md:flex-[1.2]">
@@ -752,7 +1059,7 @@ export default function UberHub({ fetchGlobalData, colors, formatCurrency, globa
                       </div>
                       <div>
                         <div className="flex items-center space-x-2">
-                          <h4 className="font-bold text-gray-800">{log.data.split('-').reverse().join('/')}</h4>
+                          <h4 className="font-bold text-gray-800">{log.data ? log.data.split('-').reverse().join('/') : '-'}</h4>
                           <span className="text-[10px] bg-gray-100 px-2 py-0.5 rounded text-gray-500 font-medium">{log.aplicativo}</span>
                         </div>
                         <div className="text-xs text-gray-500 flex items-center space-x-3 mt-1.5">
@@ -771,7 +1078,7 @@ export default function UberHub({ fetchGlobalData, colors, formatCurrency, globa
                       </div>
                       <div className="text-center">
                         <p className="text-[10px] text-[#A35C5C] uppercase font-semibold">Gasto</p>
-                        <p className="text-sm font-medium text-gray-700">{formatCurrency(log.combustivel + log.manutencao)}</p>
+                        <p className="text-sm font-medium text-gray-700">{formatCurrency((Number(log.combustivel) || 0) + (Number(log.manutencao) || 0))}</p>
                       </div>
                       <div className="text-center">
                         <p className="text-[10px] text-gray-400 uppercase font-semibold">Média/Hora</p>
@@ -803,7 +1110,7 @@ export default function UberHub({ fetchGlobalData, colors, formatCurrency, globa
             </div>
             
             {/* Observer Target para Infinite Scroll */}
-            {visibleCount < uberLogs.length && (
+            {visibleCount < filteredUberLogs.length && (
               <div ref={observerTarget} className="h-10 w-full flex items-center justify-center text-gray-400 text-xs">
                  Carregando mais jornadas...
               </div>
@@ -890,6 +1197,141 @@ export default function UberHub({ fetchGlobalData, colors, formatCurrency, globa
               <button onClick={() => setDeleteId(null)} className="flex-1 py-2.5 border border-gray-200 text-gray-600 rounded-md font-medium hover:bg-gray-50 transition">Cancelar</button>
               <button onClick={confirmDelete} className="flex-1 py-2.5 bg-red-500 text-white rounded-md font-medium hover:bg-red-600 transition shadow-sm">Excluir</button>
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* BOX FLUTUANTE PÓS-CADASTRO / EDIÇÃO DE JORNADA (CANTO INFERIOR DIREITO) */}
+      {recentToast && (
+        <div
+          onMouseEnter={() => setIsToastHovered(true)}
+          onMouseLeave={() => setIsToastHovered(false)}
+          className="fixed bottom-6 right-6 z-50 w-[360px] max-w-[calc(100vw-2rem)] bg-white border border-gray-200 rounded-xl shadow-2xl overflow-hidden animate-fade-in-up"
+        >
+          {recentToast.mode === 'info' ? (
+            <div className="p-4 flex items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5">
+                <div className="w-8 h-8 rounded-full bg-[#7A8B76]/15 text-[#7A8B76] flex items-center justify-center shrink-0">
+                  <CheckCircle className="w-4 h-4" />
+                </div>
+                <p className="text-sm font-medium text-gray-800">{recentToast.message}</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setRecentToast(null)}
+                title="Fechar"
+                className="text-gray-400 hover:text-gray-700 p-1 rounded-full hover:bg-gray-100 transition-colors"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+          ) : (
+            <div className="p-4 space-y-3">
+              <div className="flex items-start justify-between gap-3">
+                <div className="flex items-center gap-2.5">
+                  <div className="w-8 h-8 rounded-full bg-[#7A8B76]/15 text-[#7A8B76] flex items-center justify-center shrink-0">
+                    <CheckCircle className="w-4 h-4" />
+                  </div>
+                  <div>
+                    <h4 className="text-sm font-semibold text-gray-800 leading-tight">
+                      {recentToast.mode === 'edit' ? 'Jornada atualizada!' : 'Jornada registrada!'}
+                    </h4>
+                    <p className="text-[11px] text-gray-500 flex items-center gap-1.5 mt-0.5">
+                      <Calendar className="w-3 h-3 text-[#C87941]" />
+                      <span className="font-semibold text-gray-700">
+                        {recentToast.log.data ? recentToast.log.data.split('-').reverse().join('/') : '-'}
+                      </span>
+                      <span>•</span>
+                      <span>{recentToast.log.aplicativo}</span>
+                      {recentToast.log.mes_referencia && (
+                        <>
+                          <span>•</span>
+                          <span>Ref: {recentToast.log.mes_referencia.split('-').reverse().join('/')}</span>
+                        </>
+                      )}
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setRecentToast(null)}
+                  title="Fechar"
+                  className="text-gray-400 hover:text-gray-700 p-1 rounded-full hover:bg-gray-100 transition-colors shrink-0"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              {!recentToast.visibleInCurrentFilter && (
+                <div className="bg-amber-50 border border-amber-200 text-amber-800 rounded-lg px-3 py-2 text-[11px] flex items-center justify-between gap-2">
+                  <span>
+                    Salva em <strong>{recentToast.log.mes_referencia ? recentToast.log.mes_referencia.split('-').reverse().join('/') : 'outro período'}</strong> (fora do filtro atual).
+                  </span>
+                </div>
+              )}
+
+              <div className="grid grid-cols-3 gap-2 bg-gray-50 rounded-lg p-2.5 border border-gray-100 text-center">
+                <div>
+                  <p className="text-[10px] text-gray-400 uppercase font-semibold">Bruto</p>
+                  <p className="text-xs font-semibold text-gray-700">{formatCurrency(recentToast.log.valor_bruto)}</p>
+                </div>
+                <div>
+                  <p className="text-[10px] text-[#A35C5C] uppercase font-semibold">Gastos</p>
+                  <p className="text-xs font-semibold text-gray-700">
+                    {formatCurrency((Number(recentToast.log.combustivel) || 0) + (Number(recentToast.log.manutencao) || 0))}
+                  </p>
+                </div>
+                <div>
+                  <p className="text-[10px] text-gray-400 uppercase font-semibold">Lucro Líq.</p>
+                  <p className={`text-xs font-bold ${recentToast.log.lucro_liquido >= 0 ? 'text-[#7A8B76]' : 'text-[#A35C5C]'}`}>
+                    {formatCurrency(recentToast.log.lucro_liquido)}
+                  </p>
+                </div>
+              </div>
+
+              <div className="text-[11px] text-gray-400 flex items-center justify-between px-0.5">
+                <span>{recentToast.log.corridas || 0} corridas • {recentToast.log.km || 0} km • {recentToast.log.tempo_online || '00:00'}h</span>
+                <span className="text-[10px]">{isToastHovered ? 'Pausado' : `${Math.ceil(toastRemainingMs / 1000)}s`}</span>
+              </div>
+
+              <div className="flex items-center gap-2 pt-0.5">
+                <button
+                  type="button"
+                  onClick={handleViewRecentToast}
+                  className="flex-1 py-1.5 px-2.5 bg-gray-100 hover:bg-gray-200 text-gray-700 rounded-md text-xs font-medium transition-colors flex items-center justify-center gap-1.5"
+                >
+                  <Eye className="w-3.5 h-3.5" />
+                  {recentToast.visibleInCurrentFilter ? 'Visualizar' : 'Ir para o mês'}
+                </button>
+                <button
+                  type="button"
+                  onClick={handleEditRecentToast}
+                  className="flex-1 py-1.5 px-2.5 bg-[#C87941]/10 hover:bg-[#C87941]/20 text-[#C87941] rounded-md text-xs font-medium transition-colors flex items-center justify-center gap-1.5"
+                >
+                  <Edit3 className="w-3.5 h-3.5" />
+                  Alterar
+                </button>
+                {(recentToast.mode === 'create' || recentToast.previousLog) && (
+                  <button
+                    type="button"
+                    onClick={handleUndoRecentToast}
+                    disabled={isUndoingToast}
+                    className="py-1.5 px-2.5 bg-red-50 hover:bg-red-100 text-red-600 rounded-md text-xs font-medium transition-colors flex items-center justify-center gap-1 disabled:opacity-50"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" />
+                    Desfazer
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
+
+          {/* Barra de progresso do timer de 5s */}
+          <div className="h-1 w-full bg-gray-100">
+            <div
+              className="h-full bg-[#C87941] transition-[width] duration-75 ease-linear"
+              style={{ width: `${Math.max(0, Math.min(100, (toastRemainingMs / (recentToast.mode === 'info' ? 2500 : TOAST_DURATION_MS)) * 100))}%` }}
+            />
           </div>
         </div>
       )}

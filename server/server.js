@@ -11,93 +11,129 @@ app.use(express.json());
 // Iniciar banco de dados
 setupDb().then(() => console.log('SQLite OK (Versão Definitiva)')).catch(console.error);
 
+const MES_ANO_REGEX = /^\d{4}-(0[1-9]|1[0-2])$/;
+function isValidMesAno(mesAno) {
+  return typeof mesAno === 'string' && MES_ANO_REGEX.test(mesAno);
+}
+
+// Locks por mês para evitar race condition quando múltiplos endpoints projetam o mesmo mês futuro em paralelo
+const inFlightBillProjections = new Map();
+const inFlightIncomeProjections = new Map();
+
 // ==========================================
 // PROJEÇÃO DE CONTAS FIXAS NO MÊS
 // ==========================================
 async function projectFixedBillsForMonth(mesAno) {
-  const db = await openDb();
-  const [ano, mes] = mesAno.split('-'); // ex: '2026-07'
-  
-  // Pegar todas as contas fixas
-  const fixas = await db.all('SELECT * FROM contas_fixas');
-  
-  for (const fixa of fixas) {
-    if (fixa.tipo_valor === 'PARCELAMENTO') {
-      if (!fixa.mes_inicio || !fixa.parcelas_totais) continue;
-      
-      const [startAno, startMes] = fixa.mes_inicio.split('-').map(Number);
-      const [currAno, currMes] = mesAno.split('-').map(Number);
-      
-      const monthDiff = (currAno - startAno) * 12 + (currMes - startMes);
-      const parcelaAtual = monthDiff + 1;
-      
-      if (parcelaAtual <= 0 || parcelaAtual > fixa.parcelas_totais) continue;
-      
-      const jaGerou = await db.get('SELECT id FROM despesas WHERE fixa_id = ? AND mes_referencia = ?', [fixa.id, mesAno]);
-      if (!jaGerou) {
-        const vencimentoStr = `${currAno}-${String(currMes).padStart(2, '0')}-${fixa.dia_vencimento.toString().padStart(2, '0')}`;
-        await db.run(
-          `INSERT OR IGNORE INTO despesas (nome, valor, vencimento, categoria, status, forma_pagamento, fixa_id, mes_referencia) VALUES (?, ?, ?, ?, 'pendente', 'Dinheiro', ?, ?)`,
-          [`${fixa.nome} (Parcela ${parcelaAtual}/${fixa.parcelas_totais})`, fixa.valor_estimado, vencimentoStr, fixa.categoria || 'Outros', fixa.id, mesAno]
-        );
-      }
-    } else {
-      if (fixa.mes_inicio) {
+  if (!isValidMesAno(mesAno)) return;
+  if (inFlightBillProjections.has(mesAno)) {
+    return inFlightBillProjections.get(mesAno);
+  }
+
+  const promise = (async () => {
+    const db = await openDb();
+    const [ano, mes] = mesAno.split('-'); // ex: '2026-07'
+    const currAno = Number(ano);
+    const currMes = Number(mes);
+    const ultimoDiaMes = new Date(currAno, currMes, 0).getDate();
+    
+    // Pegar todas as contas fixas
+    const fixas = await db.all('SELECT * FROM contas_fixas');
+    
+    for (const fixa of fixas) {
+      const diaValido = Math.min(Math.max(1, Number(fixa.dia_vencimento) || 1), ultimoDiaMes);
+      const diaStr = String(diaValido).padStart(2, '0');
+
+      if (fixa.tipo_valor === 'PARCELAMENTO') {
+        if (!fixa.mes_inicio || !fixa.parcelas_totais) continue;
+        
         const [startAno, startMes] = fixa.mes_inicio.split('-').map(Number);
-        const [currAno, currMes] = mesAno.split('-').map(Number);
-        if ((currAno - startAno) * 12 + (currMes - startMes) < 0) continue;
-      }
-      
-      const jaGerou = await db.get('SELECT id FROM despesas WHERE fixa_id = ? AND mes_referencia = ?', [fixa.id, mesAno]);
-      if (!jaGerou) {
-        const vencimentoStr = `${ano}-${mes}-${fixa.dia_vencimento.toString().padStart(2, '0')}`;
-        await db.run(
-          `INSERT OR IGNORE INTO despesas (nome, valor, vencimento, categoria, status, forma_pagamento, fixa_id, mes_referencia) VALUES (?, ?, ?, ?, 'pendente', 'Dinheiro', ?, ?)`,
-          [`${fixa.nome} (${mes}/${ano})`, fixa.valor_estimado, vencimentoStr, fixa.categoria || 'Outros', fixa.id, mesAno]
-        );
+        const monthDiff = (currAno - startAno) * 12 + (currMes - startMes);
+        const parcelaAtual = monthDiff + 1;
+        
+        if (parcelaAtual <= 0 || parcelaAtual > fixa.parcelas_totais) continue;
+        
+        const jaGerou = await db.get('SELECT id FROM despesas WHERE fixa_id = ? AND mes_referencia = ?', [fixa.id, mesAno]);
+        if (!jaGerou) {
+          const vencimentoStr = `${currAno}-${String(currMes).padStart(2, '0')}-${diaStr}`;
+          await db.run(
+            `INSERT OR IGNORE INTO despesas (nome, valor, vencimento, categoria, status, forma_pagamento, fixa_id, mes_referencia) VALUES (?, ?, ?, ?, 'pendente', 'Dinheiro', ?, ?)`,
+            [`${fixa.nome} (Parcela ${parcelaAtual}/${fixa.parcelas_totais})`, fixa.valor_estimado, vencimentoStr, fixa.categoria || 'Outros', fixa.id, mesAno]
+          );
+        }
+      } else {
+        if (fixa.mes_inicio) {
+          const [startAno, startMes] = fixa.mes_inicio.split('-').map(Number);
+          if ((currAno - startAno) * 12 + (currMes - startMes) < 0) continue;
+        }
+        
+        const jaGerou = await db.get('SELECT id FROM despesas WHERE fixa_id = ? AND mes_referencia = ?', [fixa.id, mesAno]);
+        if (!jaGerou) {
+          const vencimentoStr = `${ano}-${mes}-${diaStr}`;
+          await db.run(
+            `INSERT OR IGNORE INTO despesas (nome, valor, vencimento, categoria, status, forma_pagamento, fixa_id, mes_referencia) VALUES (?, ?, ?, ?, 'pendente', 'Dinheiro', ?, ?)`,
+            [`${fixa.nome} (${mes}/${ano})`, fixa.valor_estimado, vencimentoStr, fixa.categoria || 'Outros', fixa.id, mesAno]
+          );
+        }
       }
     }
-  }
+  })().finally(() => {
+    inFlightBillProjections.delete(mesAno);
+  });
+
+  inFlightBillProjections.set(mesAno, promise);
+  return promise;
 }
 
 // ==========================================
 // PROJEÇÃO DE RECEITAS FIXAS NO MÊS
 // ==========================================
 async function projectFixedIncomesForMonth(mesAno) {
-  const db = await openDb();
-  const [ano, mes] = mesAno.split('-'); // ex: '2026-11'
-  const [currAno, currMes] = [Number(ano), Number(mes)];
+  if (!isValidMesAno(mesAno)) return;
+  if (inFlightIncomeProjections.has(mesAno)) {
+    return inFlightIncomeProjections.get(mesAno);
+  }
 
-  const fixas = await db.all('SELECT * FROM receitas_fixas');
+  const promise = (async () => {
+    const db = await openDb();
+    const [ano, mes] = mesAno.split('-'); // ex: '2026-11'
+    const [currAno, currMes] = [Number(ano), Number(mes)];
 
-  for (const fixa of fixas) {
-    if (fixa.mes_inicio) {
-      const [startAno, startMes] = fixa.mes_inicio.split('-').map(Number);
-      if ((currAno - startAno) * 12 + (currMes - startMes) < 0) continue;
-    }
+    const fixas = await db.all('SELECT * FROM receitas_fixas');
 
-    const jaGerou = await db.get('SELECT id FROM receitas WHERE fixa_id = ? AND mes_referencia = ?', [fixa.id, mesAno]);
-    if (!jaGerou) {
-      // Se já houver um lançamento manual idêntico no mês, vincula para não duplicar
-      const manualExistente = await db.get(
-        "SELECT id FROM receitas WHERE fixa_id IS NULL AND status != 'excluido' AND LOWER(TRIM(nome)) = LOWER(TRIM(?)) AND LOWER(TRIM(responsavel)) = LOWER(TRIM(?)) AND data LIKE ?",
-        [fixa.nome, fixa.responsavel || 'Larissa', `${mesAno}%`]
-      );
-      if (manualExistente) {
-        await db.run('UPDATE receitas SET fixa_id = ?, mes_referencia = ? WHERE id = ?', [fixa.id, mesAno, manualExistente.id]);
-        continue;
+    for (const fixa of fixas) {
+      if (fixa.mes_inicio) {
+        const [startAno, startMes] = fixa.mes_inicio.split('-').map(Number);
+        if ((currAno - startAno) * 12 + (currMes - startMes) < 0) continue;
       }
 
-      const ultimoDiaMes = new Date(currAno, currMes, 0).getDate();
-      const diaValido = Math.min(Math.max(1, Number(fixa.dia_recebimento) || 5), ultimoDiaMes);
-      const dataStr = `${ano}-${mes}-${String(diaValido).padStart(2, '0')}`;
+      const jaGerou = await db.get('SELECT id FROM receitas WHERE fixa_id = ? AND mes_referencia = ?', [fixa.id, mesAno]);
+      if (!jaGerou) {
+        // Se já houver um lançamento manual idêntico no mês, vincula para não duplicar
+        const manualExistente = await db.get(
+          "SELECT id FROM receitas WHERE fixa_id IS NULL AND status != 'excluido' AND LOWER(TRIM(nome)) = LOWER(TRIM(?)) AND LOWER(TRIM(responsavel)) = LOWER(TRIM(?)) AND data LIKE ?",
+          [fixa.nome, fixa.responsavel || 'Larissa', `${mesAno}%`]
+        );
+        if (manualExistente) {
+          await db.run('UPDATE receitas SET fixa_id = ?, mes_referencia = ? WHERE id = ?', [fixa.id, mesAno, manualExistente.id]);
+          continue;
+        }
 
-      await db.run(
-        `INSERT OR IGNORE INTO receitas (nome, valor, data, status, responsavel, fixa_id, mes_referencia) VALUES (?, ?, ?, 'recebido', ?, ?, ?)`,
-        [fixa.nome, fixa.valor, dataStr, fixa.responsavel || 'Larissa', fixa.id, mesAno]
-      );
+        const ultimoDiaMes = new Date(currAno, currMes, 0).getDate();
+        const diaValido = Math.min(Math.max(1, Number(fixa.dia_recebimento) || 5), ultimoDiaMes);
+        const dataStr = `${ano}-${mes}-${String(diaValido).padStart(2, '0')}`;
+
+        await db.run(
+          `INSERT OR IGNORE INTO receitas (nome, valor, data, status, responsavel, fixa_id, mes_referencia) VALUES (?, ?, ?, 'recebido', ?, ?, ?)`,
+          [fixa.nome, fixa.valor, dataStr, fixa.responsavel || 'Larissa', fixa.id, mesAno]
+        );
+      }
     }
-  }
+  })().finally(() => {
+    inFlightIncomeProjections.delete(mesAno);
+  });
+
+  inFlightIncomeProjections.set(mesAno, promise);
+  return promise;
 }
 
 // ==========================================
@@ -172,6 +208,7 @@ app.get('/api/relief/:mes_ano', async (req, res) => {
   try {
     const db = await openDb();
     const mesAno = req.params.mes_ano;
+    if (!isValidMesAno(mesAno)) return res.status(400).json({ error: 'Mês inválido' });
     const [currY, currM] = mesAno.split('-').map(Number);
     const result = [];
     
@@ -220,6 +257,7 @@ app.get('/api/dashboard/:mes_ano', async (req, res) => {
   try {
     const db = await openDb();
     const mesAno = req.params.mes_ano; // YYYY-MM
+    if (!isValidMesAno(mesAno)) return res.status(400).json({ error: 'Mês inválido' });
     
     // Antes de responder, garante a projeção de fixas pro mês
     await projectFixedBillsForMonth(mesAno);
@@ -328,6 +366,7 @@ app.get('/api/despesas/:mes_ano', async (req, res) => {
   try {
     const db = await openDb();
     const mesAno = req.params.mes_ano;
+    if (!isValidMesAno(mesAno)) return res.status(400).json({ error: 'Mês inválido' });
     await projectFixedBillsForMonth(mesAno);
     const despesas = await db.all(`
       SELECT d.*, IFNULL(SUM(p.valor), 0) as valor_pago 
@@ -523,6 +562,7 @@ app.get('/api/receitas/:mes_ano', async (req, res) => {
   try {
     const db = await openDb();
     const mesAno = req.params.mes_ano;
+    if (!isValidMesAno(mesAno)) return res.status(400).json({ error: 'Mês inválido' });
     await projectFixedIncomesForMonth(mesAno);
     const receitasManuais = await db.all("SELECT * FROM receitas WHERE status != 'excluido' AND data LIKE ? ORDER BY data DESC", [`${mesAno}%`]);
     
@@ -684,11 +724,12 @@ app.post('/api/uber_logs', async (req, res) => {
     const lucro_liquido = (bruto + bns + grj) - (comb + manu);
 
     const db = await openDb();
-    await db.run(
+    const result = await db.run(
       'INSERT INTO uber_logs (data, aplicativo, corridas, km, km_inicial, km_final, tempo_online, valor_bruto, combustivel, manutencao, bonus, gorjeta, lucro_liquido, mes_referencia) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
       [data, aplicativo, corridas, finalKmCalculated, kmIni, kmFin, tempo_online, bruto, comb, manu, bns, grj, lucro_liquido, mes_referencia || null]
     );
-    res.json({ success: true, lucro_liquido });
+    const created = await db.get('SELECT * FROM uber_logs WHERE id = ?', [result.lastID]);
+    res.json({ success: true, id: result.lastID, lucro_liquido, log: created });
   } catch (error) {
     res.status(500).json({ error: 'Erro' });
   }
@@ -715,7 +756,8 @@ app.put('/api/uber_logs/:id', async (req, res) => {
       'UPDATE uber_logs SET data = ?, aplicativo = ?, corridas = ?, km = ?, km_inicial = ?, km_final = ?, tempo_online = ?, valor_bruto = ?, combustivel = ?, manutencao = ?, bonus = ?, gorjeta = ?, lucro_liquido = ?, mes_referencia = ? WHERE id = ?',
       [data, aplicativo, corridas, finalKmCalculated, kmIni, kmFin, tempo_online, bruto, comb, manu, bns, grj, lucro_liquido, mes_referencia || null, req.params.id]
     );
-    res.json({ success: true, lucro_liquido });
+    const updated = await db.get('SELECT * FROM uber_logs WHERE id = ?', [req.params.id]);
+    res.json({ success: true, id: Number(req.params.id), lucro_liquido, log: updated });
   } catch (error) {
     res.status(500).json({ error: 'Erro ao editar jornada' });
   }
@@ -875,6 +917,7 @@ app.get('/api/cards/:id/invoice/:mes_ano', async (req, res) => {
     const db = await openDb();
     const cardId = req.params.id;
     const mesAno = req.params.mes_ano;
+    if (!isValidMesAno(mesAno)) return res.status(400).json({ error: 'Mês inválido' });
     
     const card = await db.get("SELECT * FROM credit_cards WHERE id = ?", [cardId]);
     if (!card) return res.status(404).json({ error: 'Card not found' });
@@ -919,6 +962,7 @@ app.get('/api/cards/total_next_month/:mes_ano', async (req, res) => {
   try {
     const db = await openDb();
     const mesAno = req.params.mes_ano;
+    if (!isValidMesAno(mesAno)) return res.status(400).json({ error: 'Mês inválido' });
     const [y, m] = mesAno.split('-').map(Number);
     let targetM = m + 1;
     let targetY = y;
@@ -949,6 +993,7 @@ app.get('/api/cards/:id/projection/:mes_ano', async (req, res) => {
     const db = await openDb();
     const cardId = req.params.id;
     const mesAno = req.params.mes_ano;
+    if (!isValidMesAno(mesAno)) return res.status(400).json({ error: 'Mês inválido' });
     const [currY, currM] = mesAno.split('-').map(Number);
     const result = [];
     
