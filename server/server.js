@@ -1,15 +1,35 @@
+import crypto from 'crypto';
+import fs from 'fs';
+import path from 'path';
+import { pathToFileURL } from 'url';
 import express from 'express';
 import cors from 'cors';
-import { setupDb, openDb } from './db.js';
+import { getRuntimeConfig, ensureLocalDirectories } from './config.js';
+import { setupDb, openDb, closeDb, onDbWrite, writeInternalSetting } from './db.js';
+import { SyncManager } from './syncManager.js';
 
 const app = express();
-const PORT = 4006;
+let runtimeConfig = getRuntimeConfig();
+let syncManager = null;
+let httpServer = null;
+let shutdownPromise = null;
+let unsubscribeDbWrite = null;
 
 app.use(cors());
 app.use(express.json());
 
-// Iniciar banco de dados
-setupDb().then(() => console.log('SQLite OK (Versão Definitiva)')).catch(console.error);
+function timingSafeTokenEquals(provided, expected) {
+  if (typeof provided !== 'string' || typeof expected !== 'string') return false;
+  if (!expected) return false;
+  const a = Buffer.from(provided, 'utf8');
+  const b = Buffer.from(expected, 'utf8');
+  if (a.length !== b.length) return false;
+  return crypto.timingSafeEqual(a, b);
+}
+
+function isLoopbackAddress(addr = '') {
+  return addr === '127.0.0.1' || addr === '::1' || addr === '::ffff:127.0.0.1';
+}
 
 const MES_ANO_REGEX = /^\d{4}-(0[1-9]|1[0-2])$/;
 function isValidMesAno(mesAno) {
@@ -1091,8 +1111,10 @@ app.put('/api/debts/:id/pay', async (req, res) => {
 app.get('/api/settings', async (req, res) => {
   try {
     const db = await openDb();
-    const rows = await db.all('SELECT * FROM settings');
-    const settings = {}; rows.forEach(r => settings[r.key] = r.value);
+    // Protege metadados internos de sincronização (sync_seq, sync_ultima_maquina, sync_ultimo_envio)
+    const rows = await db.all("SELECT * FROM settings WHERE key NOT LIKE 'sync_%'");
+    const settings = {};
+    rows.forEach((r) => (settings[r.key] = r.value));
     res.json(settings);
   } catch (error) { res.status(500).json({ error: 'Erro' }); }
 });
@@ -1100,8 +1122,14 @@ app.get('/api/settings', async (req, res) => {
 app.post('/api/settings', async (req, res) => {
   try {
     const { key, value } = req.body;
+    if (typeof key !== 'string' || !key.trim() || key.startsWith('sync_')) {
+      return res.status(400).json({ error: 'Chave de configuração inválida ou reservada' });
+    }
     const db = await openDb();
-    await db.run('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value', [key, value]);
+    await db.run(
+      'INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value',
+      [key, value]
+    );
     res.json({ success: true });
   } catch (error) { res.status(500).json({ error: 'Erro' }); }
 });
@@ -1133,4 +1161,209 @@ app.post('/api/monthly_goals/:mes_ano', async (req, res) => {
   }
 });
 
-app.listen(PORT, () => console.log(`Servidor rodando na porta ${PORT}`));
+// ==========================================
+// SAÚDE, SINCRONIZAÇÃO E ENCERRAMENTO LIMPO
+// ==========================================
+app.get('/saude', (req, res) => {
+  res.json({
+    ok: true,
+    modo: runtimeConfig.modo,
+    pid: process.pid,
+    sync: syncManager ? syncManager.getStatus() : null,
+  });
+});
+
+app.get('/api/sync/status', (req, res) => {
+  if (!syncManager) {
+    return res.json({
+      estado: runtimeConfig.modo === 'prod' ? 'SINCRONIZADO' : 'MODO_DEV',
+      modo: runtimeConfig.modo,
+      sync_seq: 0,
+      ultima_maquina: runtimeConfig.hostname,
+      ultimo_envio: null,
+      ultimo_erro: null,
+      pendente: false,
+      em_andamento: false,
+    });
+  }
+  res.json(syncManager.getStatus());
+});
+
+app.post('/api/sync/agora', async (req, res) => {
+  try {
+    if (!syncManager) {
+      return res.status(503).json({ ok: false, erro: 'SyncManager não inicializado' });
+    }
+    const result = await syncManager.sincronizarAgora({ forcar: true });
+    res.json(result);
+  } catch (error) {
+    res.status(500).json({ ok: false, erro: error?.message || 'Erro ao sincronizar' });
+  }
+});
+
+async function executarEncerramentoLimpo() {
+  if (shutdownPromise) return shutdownPromise;
+  shutdownPromise = (async () => {
+    if (unsubscribeDbWrite) {
+      unsubscribeDbWrite();
+      unsubscribeDbWrite = null;
+    }
+    let syncSummary = null;
+    if (syncManager) {
+      syncSummary = await syncManager.encerrarComSyncFinal();
+    }
+    await closeDb();
+    return syncSummary;
+  })();
+  return shutdownPromise;
+}
+
+function finalizarProcessoAposResposta(res, { exitOnClose = true } = {}) {
+  const finish = () => {
+    setTimeout(() => {
+      if (httpServer) {
+        httpServer.close(() => {
+          if (exitOnClose) process.exit(0);
+        });
+        setTimeout(() => {
+          if (exitOnClose) process.exit(0);
+        }, 500).unref();
+      } else if (exitOnClose) {
+        process.exit(0);
+      }
+    }, 80);
+  };
+  res.once('finish', finish);
+}
+
+// Endpoint chamado pelo Launcher ao fechar a janela do navegador (protegido por X-Launcher-Token)
+app.post('/sistema/encerrar', async (req, res) => {
+  const tokenRecebido = String(req.get('X-Launcher-Token') || '');
+  if (!timingSafeTokenEquals(tokenRecebido, runtimeConfig.launcherToken)) {
+    return res.status(403).json({ ok: false, erro: 'Token do launcher inválido' });
+  }
+
+  try {
+    const summary = await executarEncerramentoLimpo();
+    finalizarProcessoAposResposta(res, { exitOnClose: runtimeConfig.exitOnShutdown !== false });
+    res.json({ ok: true, encerrando: true, summary });
+  } catch (error) {
+    res.status(500).json({ ok: false, erro: error?.message || 'Erro ao encerrar' });
+  }
+});
+
+// Endpoint chamado pelo botão "Sair" dentro da interface web (restrito a loopback local)
+app.post('/api/sistema/sair', async (req, res) => {
+  const remote = req.socket?.remoteAddress || '';
+  if (!isLoopbackAddress(remote) || req.get('X-PRO-Finances-Action') !== 'exit') {
+    return res.status(403).json({ ok: false, erro: 'Acesso não autorizado' });
+  }
+
+  try {
+    const summary = await executarEncerramentoLimpo();
+    finalizarProcessoAposResposta(res, { exitOnClose: runtimeConfig.exitOnShutdown !== false });
+    res.json({ ok: true, encerrando: true, summary });
+  } catch (error) {
+    res.status(500).json({ ok: false, erro: error?.message || 'Erro ao encerrar' });
+  }
+});
+
+// ==========================================
+// FRONTEND ESTÁTICO DE PRODUÇÃO (dist/)
+// ==========================================
+const distDir = path.join(runtimeConfig.projectRoot, 'dist');
+const distIndexHtml = path.join(distDir, 'index.html');
+if (fs.existsSync(distIndexHtml)) {
+  app.use(express.static(distDir));
+  app.use((req, res, next) => {
+    if (
+      req.method !== 'GET' ||
+      req.path.startsWith('/api/') ||
+      req.path === '/saude' ||
+      req.path.startsWith('/sistema/')
+    ) {
+      return next();
+    }
+    return res.sendFile(distIndexHtml);
+  });
+}
+
+export async function startServer(overrides = {}) {
+  shutdownPromise = null;
+  runtimeConfig = {
+    ...getRuntimeConfig(overrides),
+    exitOnShutdown: overrides.exitOnShutdown !== undefined ? overrides.exitOnShutdown : true,
+  };
+  ensureLocalDirectories(runtimeConfig);
+
+  const { applied } = await setupDb(runtimeConfig.localDbPath, overrides.migrationsDir);
+  console.log(
+    `[PRO Finances] SQLite local pronto (${runtimeConfig.modo.toUpperCase()}): ${runtimeConfig.localDbPath}` +
+      (applied.length ? ` | Migrações aplicadas: ${applied.join(', ')}` : '')
+  );
+
+  syncManager = new SyncManager({
+    config: runtimeConfig,
+    getDb: () => openDb(runtimeConfig.localDbPath),
+    writeInternalSetting,
+    debounceMs: overrides.debounceMs,
+    retryMs: overrides.retryMs,
+    heartbeatMs: overrides.heartbeatMs,
+  });
+  await syncManager.iniciar();
+
+  if (unsubscribeDbWrite) unsubscribeDbWrite();
+  unsubscribeDbWrite = onDbWrite(() => {
+    syncManager?.markDirty();
+  });
+
+  // Se novas migrações evoluíram o banco em prod, agenda sincronização do schema atualizado
+  if (runtimeConfig.modo === 'prod' && applied.length > 0) {
+    syncManager.markDirty();
+  }
+
+  return new Promise((resolve, reject) => {
+    const server = app.listen(runtimeConfig.port, runtimeConfig.host, () => {
+      httpServer = server;
+      const addr = server.address();
+      const boundPort = typeof addr === 'object' && addr ? addr.port : runtimeConfig.port;
+      console.log(`[PRO Finances] Servidor rodando em http://${runtimeConfig.host}:${boundPort}`);
+      resolve({ app, server, port: boundPort, config: runtimeConfig, syncManager });
+    });
+    server.on('error', reject);
+  });
+}
+
+export async function stopServerForTests() {
+  await executarEncerramentoLimpo();
+  if (httpServer) {
+    const srv = httpServer;
+    httpServer = null;
+    await new Promise((resolve) => srv.close(() => resolve()));
+  }
+  syncManager = null;
+  shutdownPromise = null;
+}
+
+const isMainModule =
+  process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href;
+
+if (isMainModule) {
+  const handleSignal = async (sig) => {
+    console.log(`[PRO Finances] Recebido sinal ${sig}, encerrando limpo...`);
+    try {
+      await executarEncerramentoLimpo();
+    } catch (err) {
+      console.error('[PRO Finances] Erro durante encerramento:', err);
+    } finally {
+      process.exit(0);
+    }
+  };
+  process.on('SIGINT', () => handleSignal('SIGINT'));
+  process.on('SIGTERM', () => handleSignal('SIGTERM'));
+
+  startServer().catch((err) => {
+    console.error('[PRO Finances] Falha fatal ao iniciar servidor:', err);
+    process.exit(1);
+  });
+}

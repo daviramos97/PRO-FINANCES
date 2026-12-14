@@ -109,13 +109,13 @@ export default function CardsHub({ filterMonth, fetchGlobalData, colors, formatC
     if (!selectedCardId) return;
     
     if (newPurchase.id) {
-      await fetch(`http://localhost:4006/api/cards/purchases/${newPurchase.id}`, {
+      await fetch(`/api/cards/purchases/${newPurchase.id}`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(newPurchase)
       });
     } else {
-      await fetch(`http://localhost:4006/api/cards/${selectedCardId}/purchases`, {
+      await fetch(`/api/cards/${selectedCardId}/purchases`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(newPurchase)
@@ -133,7 +133,7 @@ export default function CardsHub({ filterMonth, fetchGlobalData, colors, formatC
       title: 'Excluir Compra',
       message: 'Tem certeza que deseja excluir esta compra? O valor será deduzido da sua fatura.',
       onConfirm: async () => {
-        await fetch(`http://localhost:4006/api/cards/purchases/${id}`, { method: 'DELETE' });
+        await fetch(`/api/cards/purchases/${id}`, { method: 'DELETE' });
         setConfirmModal({ isOpen: false, title: '', message: '', onConfirm: null });
         fetchInvoice();
         fetchCards();
@@ -154,7 +154,7 @@ export default function CardsHub({ filterMonth, fetchGlobalData, colors, formatC
   const handleSaveCard = async (e) => {
     e.preventDefault();
     const isEdit = !!cardForm.id;
-    const url = isEdit ? `http://localhost:4006/api/cards/${cardForm.id}` : `http://localhost:4006/api/cards`;
+    const url = isEdit ? `/api/cards/${cardForm.id}` : `/api/cards`;
     const method = isEdit ? 'PUT' : 'POST';
 
     await fetch(url, {
@@ -173,7 +173,7 @@ export default function CardsHub({ filterMonth, fetchGlobalData, colors, formatC
       title: 'Excluir Cartão',
       message: 'Tem certeza que deseja excluir este cartão? Todas as compras e faturas vinculadas serão perdidas.',
       onConfirm: async () => {
-        await fetch(`http://localhost:4006/api/cards/${cardId}`, { method: 'DELETE' });
+        await fetch(`/api/cards/${cardId}`, { method: 'DELETE' });
         if(selectedCardId === cardId) setSelectedCardId(null);
         setConfirmModal({ isOpen: false, title: '', message: '', onConfirm: null });
         fetchCards();

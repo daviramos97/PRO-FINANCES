@@ -1,10 +1,8 @@
 @echo off
 chcp 65001 >nul
+cd /d "%~dp0"
 echo ==============================================
-echo Iniciando o PRO Finances (Versão Definitiva)...
+echo Iniciando PRO Finances (modo diagnostico)...
 echo ==============================================
-echo.
-cd /d "C:\Users\Davi Ramos\Documents\PRO FINANCES"
-start http://localhost:4005
-npm run dev
-pause
+node launcher\launcher.mjs
+if errorlevel 1 pause

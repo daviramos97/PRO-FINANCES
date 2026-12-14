@@ -1,7 +1,7 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { 
   Wallet, LayoutDashboard, Car, AlertTriangle, Settings, Calendar, 
-  ChevronDown, Bell, CheckCircle, Trash2, List, TrendingUp, TrendingDown, Edit3, X, ArrowRightLeft, CreditCard, Trophy, LogOut, Search, FileText, Eye, EyeOff
+  ChevronDown, ChevronLeft, ChevronRight, Bell, CheckCircle, Trash2, List, TrendingUp, TrendingDown, Edit3, X, ArrowRightLeft, CreditCard, Trophy, LogOut, Search, FileText, Eye, EyeOff, RefreshCw, UploadCloud
 } from 'lucide-react';
 import { Bar, Doughnut, Line } from 'react-chartjs-2';
 import 'chart.js/auto';
@@ -12,6 +12,39 @@ import ReportsHub from './components/ReportsHub';
 export default function App() {
   const [currentPage, setCurrentPage] = useState(() => localStorage.getItem('profinances_currentPage') || 'dashboard');
   const [isCensored, setIsCensored] = useState(() => JSON.parse(localStorage.getItem('profinances_isCensored') || 'false'));
+  const [isSidebarCollapsed, setIsSidebarCollapsed] = useState(() => JSON.parse(localStorage.getItem('profinances_sidebarCollapsed') || 'false'));
+  const [syncStatus, setSyncStatus] = useState({
+    estado: 'SINCRONIZADO',
+    modo: 'prod',
+    sync_seq: 0,
+    ultima_maquina: '',
+    ultimo_envio: null,
+    ultimo_erro: null,
+    pendente: false,
+    em_andamento: false
+  });
+  const [isManualSyncing, setIsManualSyncing] = useState(false);
+  const [isSyncPopoverOpen, setIsSyncPopoverOpen] = useState(false);
+  const syncPopoverRef = useRef(null);
+  const [isExiting, setIsExiting] = useState(false);
+
+  useEffect(() => {
+    if (!isSyncPopoverOpen) return;
+    const handleOutsideClick = (event) => {
+      if (syncPopoverRef.current && !syncPopoverRef.current.contains(event.target)) {
+        setIsSyncPopoverOpen(false);
+      }
+    };
+    const handleKeyDown = (event) => {
+      if (event.key === 'Escape') setIsSyncPopoverOpen(false);
+    };
+    document.addEventListener('mousedown', handleOutsideClick);
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', handleOutsideClick);
+      document.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [isSyncPopoverOpen]);
 
   useEffect(() => {
     localStorage.setItem('profinances_currentPage', currentPage);
@@ -20,6 +53,61 @@ export default function App() {
   useEffect(() => {
     localStorage.setItem('profinances_isCensored', JSON.stringify(isCensored));
   }, [isCensored]);
+
+  useEffect(() => {
+    localStorage.setItem('profinances_sidebarCollapsed', JSON.stringify(isSidebarCollapsed));
+  }, [isSidebarCollapsed]);
+
+  const fetchSyncStatus = () => {
+    fetch('/api/sync/status')
+      .then(res => (res.ok ? res.json() : null))
+      .then(data => {
+        if (data && data.estado) setSyncStatus(data);
+      })
+      .catch(() => {});
+  };
+
+  useEffect(() => {
+    fetchSyncStatus();
+    const interval = setInterval(fetchSyncStatus, 5000);
+    return () => clearInterval(interval);
+  }, []);
+
+  const handleManualSync = async () => {
+    if (isManualSyncing || syncStatus.modo === 'dev') return;
+    setIsManualSyncing(true);
+    try {
+      const res = await fetch('/api/sync/agora', { method: 'POST' });
+      const data = await res.json();
+      if (data?.status) setSyncStatus(data.status);
+      if (data?.ok) {
+        showToast(data.enviado ? 'Sincronizado com o Google Drive!' : 'Banco já está sincronizado.');
+      } else {
+        showToast(`Pendente de envio: ${data?.erro || 'verifique o Google Drive'}`);
+      }
+    } catch {
+      showToast('Falha ao conectar com o servidor local.');
+    } finally {
+      setIsManualSyncing(false);
+    }
+  };
+
+  const handleConfirmExit = async () => {
+    if (isExiting) return;
+    setIsExiting(true);
+    try {
+      await fetch('/api/sistema/sair', {
+        method: 'POST',
+        headers: { 'X-PRO-Finances-Action': 'exit' }
+      });
+    } catch {
+      // Fallback quando aberto fora do launcher
+    } finally {
+      setIsExitModalOpen(false);
+      window.close();
+      setIsExiting(false);
+    }
+  };
   
   // Filtro de Mês Global
   const isValidMonthStr = (val) => typeof val === 'string' && /^\d{4}-(0[1-9]|1[0-2])$/.test(val);
@@ -197,6 +285,8 @@ export default function App() {
       .then(res => res.ok ? res.json() : null)
       .then(data => { if (data && !data.error) setMonthlyGoal(data); })
       .catch(console.error);
+
+    fetchSyncStatus();
   };
   useEffect(() => {
     fetchData();
@@ -791,65 +881,124 @@ export default function App() {
     return notifs.filter(n => !dismissedNotifs.includes(n.id));
   }, [globalPending, settings, dashboard, cards, reliefDataState, receitas, dismissedNotifs]);
 
+  const syncPillMeta = useMemo(() => {
+    const envioDate = syncStatus?.ultimo_envio ? new Date(syncStatus.ultimo_envio) : null;
+    const hasValidDate = envioDate && !Number.isNaN(envioDate.getTime());
+
+    const horaCurta = hasValidDate
+      ? envioDate.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })
+      : null;
+
+    const ultimoEnvioCompleto = hasValidDate
+      ? `${envioDate.toLocaleDateString('pt-BR', {
+          day: '2-digit',
+          month: '2-digit',
+          year: 'numeric',
+        })} ${horaCurta}`
+      : 'Ainda não enviado';
+
+    if (syncStatus?.estado === 'MODO_DEV' || syncStatus?.modo === 'dev') {
+      return {
+        label: 'Modo Dev',
+        dotClass: 'bg-gray-400',
+        pillClass: 'bg-gray-100 text-gray-700 border-gray-300 hover:bg-gray-200/70',
+        ultimoEnvioCompleto,
+      };
+    }
+    if (syncStatus?.estado === 'PENDENTE_ENVIO') {
+      return {
+        label: 'Pendente de envio',
+        dotClass: 'bg-red-500',
+        pillClass: 'bg-red-50 text-red-700 border-red-200 hover:bg-red-100/70',
+        ultimoEnvioCompleto,
+      };
+    }
+    if (syncStatus?.estado === 'SALVANDO' || isManualSyncing || syncStatus?.em_andamento) {
+      return {
+        label: 'Salvando...',
+        dotClass: 'bg-amber-400 animate-pulse',
+        pillClass: 'bg-amber-50 text-amber-800 border-amber-200 hover:bg-amber-100/70',
+        ultimoEnvioCompleto,
+      };
+    }
+    return {
+      label: horaCurta ? `Sincronizado ${horaCurta}` : 'Sincronizado',
+      dotClass: 'bg-emerald-500',
+      pillClass: 'bg-white text-gray-800 border-gray-300 hover:border-gray-400 shadow-sm',
+      ultimoEnvioCompleto,
+    };
+  }, [syncStatus, isManualSyncing]);
+
   return (
     <div className={`flex h-screen w-full ${colors.bg} overflow-hidden text-gray-800 font-sans`}>
-      {/* SIDEBAR MINIMALISTA */}
-      <aside className={`w-64 ${colors.sidebar} flex flex-col z-10 transition-all`}>
-        <div className="h-20 flex items-center justify-between px-6 border-b border-white/5">
-          <span className="text-white font-light text-xl tracking-widest uppercase">PRO <span className="font-bold text-[#C87941]">Finances</span></span>
-          <button onClick={() => setIsCensored(!isCensored)} className="text-gray-400 hover:text-white transition p-1 rounded-full hover:bg-white/10" title="Ocultar valores">
-            {isCensored ? <EyeOff className="w-5 h-5" /> : <Eye className="w-5 h-5" />}
-          </button>
+      {/* SIDEBAR MINIMALISTA (RECOLHÍVEL PARA NOTEBOOK) */}
+      <aside className={`${isSidebarCollapsed ? 'w-20' : 'w-64'} shrink-0 ${colors.sidebar} flex flex-col z-10 transition-all duration-200`}>
+        <div className={`h-20 flex items-center ${isSidebarCollapsed ? 'justify-center px-2' : 'justify-between px-5'} border-b border-white/5`}>
+          {!isSidebarCollapsed && (
+            <span className="text-white font-light text-xl tracking-widest uppercase truncate">PRO <span className="font-bold text-[#C87941]">Finances</span></span>
+          )}
+          <div className={`flex items-center ${isSidebarCollapsed ? 'flex-col gap-1' : 'gap-1'}`}>
+            <button onClick={() => setIsCensored(!isCensored)} className="text-gray-400 hover:text-white transition p-1.5 rounded-full hover:bg-white/10" title={isCensored ? 'Mostrar valores' : 'Ocultar valores'}>
+              {isCensored ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+            </button>
+            <button
+              onClick={() => setIsSidebarCollapsed(!isSidebarCollapsed)}
+              className="text-gray-400 hover:text-white transition p-1.5 rounded-full hover:bg-white/10"
+              title={isSidebarCollapsed ? 'Expandir menu lateral' : 'Recolher menu lateral'}
+            >
+              {isSidebarCollapsed ? <ChevronRight className="w-4 h-4" /> : <ChevronLeft className="w-4 h-4" />}
+            </button>
+          </div>
         </div>
         
-        <nav className="flex-1 px-4 py-8 space-y-1">
-          <button onClick={() => setCurrentPage('dashboard')} className={`w-full flex items-center px-4 py-3 rounded-md transition-all ${currentPage === 'dashboard' ? 'bg-white/10 text-white' : 'text-gray-400 hover:text-white'}`}>
-            <LayoutDashboard className="w-5 h-5 mr-4 opacity-70" />
-            <span className="font-medium text-sm tracking-wide">Dashboard</span>
+        <nav className={`flex-1 ${isSidebarCollapsed ? 'px-2' : 'px-4'} py-8 space-y-1`}>
+          <button onClick={() => setCurrentPage('dashboard')} title="Dashboard" className={`w-full flex items-center ${isSidebarCollapsed ? 'justify-center px-2' : 'px-4'} py-3 rounded-md transition-all ${currentPage === 'dashboard' ? 'bg-white/10 text-white' : 'text-gray-400 hover:text-white'}`}>
+            <LayoutDashboard className={`w-5 h-5 shrink-0 opacity-70 ${isSidebarCollapsed ? '' : 'mr-4'}`} />
+            {!isSidebarCollapsed && <span className="font-medium text-sm tracking-wide truncate">Dashboard</span>}
           </button>
-          <button onClick={() => setCurrentPage('uber')} className={`w-full flex items-center px-4 py-3 rounded-md transition-all ${currentPage === 'uber' ? 'bg-white/10 text-white' : 'text-gray-400 hover:text-white'}`}>
-            <Car className="w-5 h-5 mr-4 opacity-70" />
-            <span className="font-medium text-sm tracking-wide">Uber Hub</span>
+          <button onClick={() => setCurrentPage('uber')} title="Uber Hub" className={`w-full flex items-center ${isSidebarCollapsed ? 'justify-center px-2' : 'px-4'} py-3 rounded-md transition-all ${currentPage === 'uber' ? 'bg-white/10 text-white' : 'text-gray-400 hover:text-white'}`}>
+            <Car className={`w-5 h-5 shrink-0 opacity-70 ${isSidebarCollapsed ? '' : 'mr-4'}`} />
+            {!isSidebarCollapsed && <span className="font-medium text-sm tracking-wide truncate">Uber Hub</span>}
           </button>
-          <button onClick={() => setCurrentPage('incomes')} className={`w-full flex items-center px-4 py-3 rounded-md transition-all ${currentPage === 'incomes' ? 'bg-white/10 text-white' : 'text-gray-400 hover:text-white'}`}>
-            <TrendingUp className="w-5 h-5 mr-4 opacity-70" />
-            <span className="font-medium text-sm tracking-wide">Receitas</span>
+          <button onClick={() => setCurrentPage('incomes')} title="Receitas" className={`w-full flex items-center ${isSidebarCollapsed ? 'justify-center px-2' : 'px-4'} py-3 rounded-md transition-all ${currentPage === 'incomes' ? 'bg-white/10 text-white' : 'text-gray-400 hover:text-white'}`}>
+            <TrendingUp className={`w-5 h-5 shrink-0 opacity-70 ${isSidebarCollapsed ? '' : 'mr-4'}`} />
+            {!isSidebarCollapsed && <span className="font-medium text-sm tracking-wide truncate">Receitas</span>}
           </button>
-          <button onClick={() => setCurrentPage('cartoes')} className={`w-full flex items-center px-4 py-3 rounded-md transition-all ${currentPage === 'cartoes' ? 'bg-white/10 text-white' : 'text-gray-400 hover:text-white'}`}>
-            <CreditCard className="w-5 h-5 mr-4 opacity-70" />
-            <span className="font-medium text-sm tracking-wide">Cartões</span>
+          <button onClick={() => setCurrentPage('cartoes')} title="Cartões" className={`w-full flex items-center ${isSidebarCollapsed ? 'justify-center px-2' : 'px-4'} py-3 rounded-md transition-all ${currentPage === 'cartoes' ? 'bg-white/10 text-white' : 'text-gray-400 hover:text-white'}`}>
+            <CreditCard className={`w-5 h-5 shrink-0 opacity-70 ${isSidebarCollapsed ? '' : 'mr-4'}`} />
+            {!isSidebarCollapsed && <span className="font-medium text-sm tracking-wide truncate">Cartões</span>}
           </button>
-          <button onClick={() => setCurrentPage('payables')} className={`w-full flex items-center px-4 py-3 rounded-md transition-all ${currentPage === 'payables' ? 'bg-white/10 text-white' : 'text-gray-400 hover:text-white'}`}>
-            <List className="w-5 h-5 mr-4 opacity-70" />
-            <span className="font-medium text-sm tracking-wide">Contas a Pagar</span>
+          <button onClick={() => setCurrentPage('payables')} title="Contas a Pagar" className={`w-full flex items-center ${isSidebarCollapsed ? 'justify-center px-2' : 'px-4'} py-3 rounded-md transition-all ${currentPage === 'payables' ? 'bg-white/10 text-white' : 'text-gray-400 hover:text-white'}`}>
+            <List className={`w-5 h-5 shrink-0 opacity-70 ${isSidebarCollapsed ? '' : 'mr-4'}`} />
+            {!isSidebarCollapsed && <span className="font-medium text-sm tracking-wide truncate">Contas a Pagar</span>}
           </button>
-          <button onClick={() => setCurrentPage('fixed')} className={`w-full flex items-center px-4 py-3 rounded-md transition-all ${currentPage === 'fixed' ? 'bg-white/10 text-white' : 'text-gray-400 hover:text-white'}`}>
-            <Calendar className="w-5 h-5 mr-4 opacity-70" />
-            <span className="font-medium text-sm tracking-wide">Contas Fixas</span>
+          <button onClick={() => setCurrentPage('fixed')} title="Contas Fixas" className={`w-full flex items-center ${isSidebarCollapsed ? 'justify-center px-2' : 'px-4'} py-3 rounded-md transition-all ${currentPage === 'fixed' ? 'bg-white/10 text-white' : 'text-gray-400 hover:text-white'}`}>
+            <Calendar className={`w-5 h-5 shrink-0 opacity-70 ${isSidebarCollapsed ? '' : 'mr-4'}`} />
+            {!isSidebarCollapsed && <span className="font-medium text-sm tracking-wide truncate">Contas Fixas</span>}
           </button>
-          <button onClick={() => setCurrentPage('reports')} className={`w-full flex items-center px-4 py-3 rounded-md transition-all ${currentPage === 'reports' ? 'bg-white/10 text-white' : 'text-gray-400 hover:text-white'}`}>
-            <FileText className="w-5 h-5 mr-4 opacity-70" />
-            <span className="font-medium text-sm tracking-wide">Relatórios PDF</span>
+          <button onClick={() => setCurrentPage('reports')} title="Relatórios PDF" className={`w-full flex items-center ${isSidebarCollapsed ? 'justify-center px-2' : 'px-4'} py-3 rounded-md transition-all ${currentPage === 'reports' ? 'bg-white/10 text-white' : 'text-gray-400 hover:text-white'}`}>
+            <FileText className={`w-5 h-5 shrink-0 opacity-70 ${isSidebarCollapsed ? '' : 'mr-4'}`} />
+            {!isSidebarCollapsed && <span className="font-medium text-sm tracking-wide truncate">Relatórios PDF</span>}
           </button>
         </nav>
         
-        <div className="px-4 py-6 mt-auto border-t border-white/5">
-          <button onClick={() => setIsExitModalOpen(true)} className={`w-full flex items-center px-4 py-3 mb-1 rounded-md transition-all text-gray-400 hover:text-white hover:bg-white/5`}>
-            <LogOut className="w-5 h-5 mr-4 opacity-70" />
-            <span className="font-medium text-sm tracking-wide">Sair</span>
+        <div className={`${isSidebarCollapsed ? 'px-2' : 'px-4'} py-6 mt-auto border-t border-white/5`}>
+          <button onClick={() => setIsExitModalOpen(true)} title="Sair" className={`w-full flex items-center ${isSidebarCollapsed ? 'justify-center px-2' : 'px-4'} py-3 mb-1 rounded-md transition-all text-gray-400 hover:text-white hover:bg-white/5`}>
+            <LogOut className={`w-5 h-5 shrink-0 opacity-70 ${isSidebarCollapsed ? '' : 'mr-4'}`} />
+            {!isSidebarCollapsed && <span className="font-medium text-sm tracking-wide">Sair</span>}
           </button>
-          <button onClick={() => setIsSettingsModalOpen(true)} className={`w-full flex items-center px-4 py-3 rounded-md transition-all text-gray-400 hover:text-white hover:bg-white/5`}>
-            <Settings className="w-5 h-5 mr-4 opacity-70" />
-            <span className="font-medium text-sm tracking-wide">Configurações</span>
+          <button onClick={() => setIsSettingsModalOpen(true)} title="Configurações" className={`w-full flex items-center ${isSidebarCollapsed ? 'justify-center px-2' : 'px-4'} py-3 rounded-md transition-all text-gray-400 hover:text-white hover:bg-white/5`}>
+            <Settings className={`w-5 h-5 shrink-0 opacity-70 ${isSidebarCollapsed ? '' : 'mr-4'}`} />
+            {!isSidebarCollapsed && <span className="font-medium text-sm tracking-wide">Configurações</span>}
           </button>
         </div>
       </aside>
 
       {/* MAIN CONTENT */}
-      <main className="flex-1 flex flex-col h-full overflow-y-auto relative">
-        <header className="pt-8 pb-6 flex items-center justify-between px-10 sticky top-0 z-30 bg-[#F9F8F6]">
-          <div className="flex items-center space-x-4">
-            <h1 className="text-2xl font-light text-gray-800">
+      <main className="flex-1 min-w-0 flex flex-col h-full overflow-y-auto relative">
+        <header className="pt-6 pb-5 xl:pt-8 xl:pb-6 flex flex-wrap items-center justify-between gap-4 px-6 xl:px-10 sticky top-0 z-30 bg-[#F9F8F6]">
+          <div className="flex items-center space-x-4 min-w-0">
+            <h1 className="text-xl xl:text-2xl font-light text-gray-800 truncate">
               {currentPage === 'dashboard' && 'Saúde Financeira'}
               {currentPage === 'payables' && 'Contas a Pagar'}
               {currentPage === 'incomes' && 'Receitas'}
@@ -860,8 +1009,78 @@ export default function App() {
             </h1>
           </div>
 
-          <div className="flex items-center gap-6">
-            <div className="flex items-center bg-white border border-gray-200 rounded-md px-4 py-2 shadow-sm">
+          <div className="flex items-center gap-3 xl:gap-5">
+            {/* Indicador de Sincronização com Dropdown (Google Drive / Modo Dev) */}
+            <div className="relative" ref={syncPopoverRef}>
+              <button
+                type="button"
+                onClick={() => {
+                  setIsNotificationsOpen(false);
+                  setIsSyncPopoverOpen((prev) => !prev);
+                }}
+                className={`flex items-center gap-2 px-3.5 py-1.5 rounded-full border text-xs font-medium select-none transition-all cursor-pointer ${syncPillMeta.pillClass}`}
+              >
+                <span className={`w-2 h-2 rounded-full shrink-0 ${syncPillMeta.dotClass}`} />
+                <span className="whitespace-nowrap">{syncPillMeta.label}</span>
+                <ChevronDown className={`w-3.5 h-3.5 opacity-60 transition-transform duration-150 ${isSyncPopoverOpen ? 'rotate-180' : ''}`} />
+              </button>
+
+              {isSyncPopoverOpen && (
+                <div className="absolute top-full right-0 mt-2 w-72 bg-white rounded-xl shadow-xl border border-gray-200 p-4 z-50 animate-fade-in">
+                  <div className="flex items-center justify-between mb-3">
+                    <span className="text-sm font-semibold text-gray-800">
+                      {syncStatus?.modo === 'dev' ? 'Modo Desenvolvimento' : 'Google Drive'}
+                    </span>
+                    <span className="text-xs font-semibold px-2 py-0.5 rounded-md bg-gray-100 text-gray-600 border border-gray-200">
+                      v{syncStatus?.sync_seq ?? 0}
+                    </span>
+                  </div>
+
+                  {syncStatus?.modo === 'dev' ? (
+                    <p className="text-xs text-gray-500 leading-relaxed">
+                      Executando com banco local isolado (<code className="text-gray-700">dados_dev</code>) sem alterar os dados no Google Drive.
+                    </p>
+                  ) : (
+                    <>
+                      <div className="space-y-1.5 text-xs text-gray-600 mb-4">
+                        <div className="flex items-baseline justify-between gap-2">
+                          <span className="font-semibold text-gray-700">Último envio:</span>
+                          <span className="text-gray-600 text-right">{syncPillMeta.ultimoEnvioCompleto}</span>
+                        </div>
+                        <div className="flex items-baseline justify-between gap-2">
+                          <span className="font-semibold text-gray-700">Computador:</span>
+                          <span className="text-gray-600 text-right truncate max-w-[160px]" title={syncStatus?.ultima_maquina || ''}>
+                            {syncStatus?.ultima_maquina || 'Este computador'}
+                          </span>
+                        </div>
+                      </div>
+
+                      {syncStatus?.estado === 'PENDENTE_ENVIO' && syncStatus?.ultimo_erro && (
+                        <div className="mb-3 p-2.5 rounded-lg bg-red-50 border border-red-200 text-[11px] text-red-700 leading-snug">
+                          {syncStatus.ultimo_erro}
+                        </div>
+                      )}
+
+                      <button
+                        type="button"
+                        onClick={handleManualSync}
+                        disabled={isManualSyncing || syncStatus?.em_andamento}
+                        className="w-full py-2.5 px-4 rounded-lg bg-[#C87941] hover:bg-[#b06a39] text-white text-sm font-semibold flex items-center justify-center gap-2 transition-colors shadow-sm disabled:opacity-60"
+                      >
+                        {(isManualSyncing || syncStatus?.em_andamento) ? (
+                          <RefreshCw className="w-4 h-4 animate-spin" />
+                        ) : (
+                          <UploadCloud className="w-4 h-4" />
+                        )}
+                        <span>{(isManualSyncing || syncStatus?.em_andamento) ? 'Sincronizando...' : 'Sincronizar agora'}</span>
+                      </button>
+                    </>
+                  )}
+                </div>
+              )}
+            </div>
+
+            <div className="flex items-center bg-white border border-gray-200 rounded-md px-3 xl:px-4 py-2 shadow-sm">
               <Calendar className={`w-4 h-4 ${colors.textAction} mr-3`} />
               <input 
                 type="month" 
@@ -946,7 +1165,7 @@ export default function App() {
           </div>
         </header>
 
-        <div className="p-10 space-y-10 max-w-6xl mx-auto w-full">
+        <div className="p-6 xl:p-10 space-y-8 xl:space-y-10 max-w-6xl mx-auto w-full">
           
           {/* DASHBOARD GERAL */}
           {currentPage === 'dashboard' && (
@@ -1192,7 +1411,7 @@ export default function App() {
                 </div>
               )}
 
-              <div className="bg-white border border-gray-100 shadow-sm rounded-xl overflow-hidden">
+              <div className="bg-white border border-gray-100 shadow-sm rounded-xl overflow-x-auto">
                 <table className="w-full text-left border-collapse">
                   <thead>
                     <tr className="border-b border-gray-100 bg-gray-50/50 text-gray-500 text-xs uppercase tracking-wider">
@@ -1281,7 +1500,7 @@ export default function App() {
                 </div>
                 <button onClick={openNewReceitaModal} className={`${colors.action} text-white px-6 py-2.5 rounded-md font-medium shadow-sm transition-all text-sm tracking-wide`}>+ Nova Receita</button>
               </div>
-              <div className="bg-white border border-gray-100 shadow-sm rounded-xl overflow-hidden">
+              <div className="bg-white border border-gray-100 shadow-sm rounded-xl overflow-x-auto">
                 <table className="w-full text-left border-collapse">
                   <thead>
                     <tr className="border-b border-gray-100 bg-gray-50/50 text-gray-500 text-xs uppercase tracking-wider">
@@ -1332,7 +1551,7 @@ export default function App() {
                 </div>
                 <button onClick={openNewFixaModal} className={`${colors.action} text-white px-6 py-2.5 rounded-md font-medium shadow-sm transition-all text-sm tracking-wide`}>+ Configurar Conta Fixa</button>
               </div>
-              <div className="bg-white border border-gray-100 shadow-sm rounded-xl overflow-hidden">
+              <div className="bg-white border border-gray-100 shadow-sm rounded-xl overflow-x-auto">
                 <table className="w-full text-left border-collapse">
                   <thead>
                     <tr className="border-b border-gray-100 bg-gray-50/50 text-gray-500 text-xs uppercase tracking-wider">
@@ -1804,25 +2023,26 @@ export default function App() {
             </div>
             <h2 className="text-xl font-light text-gray-800 mb-2">Deseja sair do sistema?</h2>
             <p className="text-sm text-gray-500 mb-6">
-              Todas as suas alterações já foram salvas automaticamente. Você poderá abrir o PRO Finances novamente quando quiser.
+              {syncStatus?.modo === 'dev'
+                ? 'Todas as alterações no banco de desenvolvimento foram salvas.'
+                : 'Ao sair, qualquer alteração pendente será sincronizada com o Google Drive e a trava de uso será liberada com segurança.'}
             </p>
             <div className="flex gap-3">
               <button
                 type="button"
+                disabled={isExiting}
                 onClick={() => setIsExitModalOpen(false)}
-                className="flex-1 py-2.5 border border-gray-200 text-gray-600 rounded-md font-medium hover:bg-gray-50 transition"
+                className="flex-1 py-2.5 border border-gray-200 text-gray-600 rounded-md font-medium hover:bg-gray-50 transition disabled:opacity-50"
               >
                 Ficar
               </button>
               <button
                 type="button"
-                onClick={() => {
-                  setIsExitModalOpen(false);
-                  window.close();
-                }}
-                className={`flex-1 py-2.5 ${colors.action} text-white rounded-md font-medium transition shadow-sm`}
+                disabled={isExiting}
+                onClick={handleConfirmExit}
+                className={`flex-1 py-2.5 ${colors.action} text-white rounded-md font-medium transition shadow-sm disabled:opacity-60`}
               >
-                Sair agora
+                {isExiting ? 'Sincronizando...' : 'Sair agora'}
               </button>
             </div>
           </div>

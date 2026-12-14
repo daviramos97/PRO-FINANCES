@@ -6,6 +6,10 @@
   "scripts": {
     "dev": "concurrently \"npm run server\" \"vite\"",
     "server": "node server/server.js",
+    "start": "node server/server.js",
+    "launcher": "node launcher/launcher.mjs",
+    "atalho": "node scripts/criar_atalho.mjs",
+    "test:sync": "node --test tests/sync.test.mjs",
     "build": "vite build",
     "lint": "eslint .",
     "preview": "vite preview"
