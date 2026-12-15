@@ -449,13 +449,34 @@ app.get('/api/pending_all', async (req, res) => {
 
 app.post('/api/despesas', async (req, res) => {
   try {
-    const { nome, valor, vencimento, categoria, status = 'pendente', forma_pagamento } = req.body;
+    const {
+      nome,
+      valor,
+      vencimento,
+      categoria,
+      status = 'pendente',
+      forma_pagamento,
+      data_pagamento = null
+    } = req.body;
     const db = await openDb();
-    await db.run(
-      'INSERT INTO despesas (nome, valor, vencimento, categoria, status, forma_pagamento) VALUES (?, ?, ?, ?, ?, ?)',
-      [nome, valor, vencimento, categoria, status, forma_pagamento]
+    const isPago = status === 'pago';
+    const paymentDate = isPago
+      ? (data_pagamento || `${vencimento || new Date().toISOString().split('T')[0]}T${new Date().toISOString().split('T')[1]}`)
+      : null;
+
+    const result = await db.run(
+      'INSERT INTO despesas (nome, valor, vencimento, categoria, status, forma_pagamento, data_pagamento) VALUES (?, ?, ?, ?, ?, ?, ?)',
+      [nome, valor, vencimento, categoria, isPago ? 'pago' : status, forma_pagamento, paymentDate]
     );
-    res.json({ success: true });
+
+    if (isPago && result?.lastID) {
+      await db.run(
+        'INSERT INTO pagamentos_despesa (despesa_id, valor, data_pagamento) VALUES (?, ?, ?)',
+        [result.lastID, valor, paymentDate]
+      );
+    }
+
+    res.json({ success: true, id: result?.lastID });
   } catch (error) {
     res.status(500).json({ error: 'Erro' });
   }

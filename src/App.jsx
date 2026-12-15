@@ -183,7 +183,7 @@ export default function App() {
   const [newReceitaForm, setNewReceitaForm] = useState({ nome: '', valor: '', data: new Date().toISOString().split('T')[0] });
 
   const [isNewDespesaModal, setIsNewDespesaModal] = useState(false);
-  const [newDespesaForm, setNewDespesaForm] = useState({ nome: '', valor: '', vencimento: new Date().toISOString().split('T')[0], categoria: 'Outros', forma_pagamento: 'Dinheiro' });
+  const [newDespesaForm, setNewDespesaForm] = useState({ nome: '', valor: '', vencimento: new Date().toISOString().split('T')[0], categoria: 'Outros', forma_pagamento: 'Dinheiro', ja_paga: false });
 
   const [isNewFixaModal, setIsNewFixaModal] = useState(false);
   const [newFixaForm, setNewFixaForm] = useState({ nome: '', valor_estimado: '', dia_vencimento: '', tipo_valor: 'FIXO' });
@@ -410,7 +410,7 @@ export default function App() {
 
   const openNewDespesaModal = () => {
     setEditingDespesaId(null);
-    setNewDespesaForm({ nome: '', valor: '', vencimento: new Date().toISOString().split('T')[0], categoria: defaultCategoria, forma_pagamento: 'Dinheiro' });
+    setNewDespesaForm({ nome: '', valor: '', vencimento: new Date().toISOString().split('T')[0], categoria: defaultCategoria, forma_pagamento: 'Dinheiro', ja_paga: false });
     setIsNewDespesaModal(true);
   };
 
@@ -421,7 +421,8 @@ export default function App() {
       valor: despesa.valor, 
       vencimento: despesa.vencimento, 
       categoria: despesa.categoria, 
-      forma_pagamento: despesa.forma_pagamento 
+      forma_pagamento: despesa.forma_pagamento,
+      ja_paga: false
     });
     setIsNewDespesaModal(true);
   };
@@ -429,21 +430,30 @@ export default function App() {
   const handleCreateDespesa = async (e) => {
     e.preventDefault();
     if(editingDespesaId) {
+      const { ja_paga, ...updatePayload } = newDespesaForm;
       await fetch(`/api/despesas/${editingDespesaId}`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(newDespesaForm)
+        body: JSON.stringify(updatePayload)
       });
       setEditingDespesaId(null);
     } else {
+      const { ja_paga, ...basePayload } = newDespesaForm;
+      const payload = {
+        ...basePayload,
+        status: ja_paga ? 'pago' : 'pendente',
+        data_pagamento: ja_paga
+          ? `${newDespesaForm.vencimento}T${new Date().toISOString().split('T')[1]}`
+          : null
+      };
       await fetch('/api/despesas', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(newDespesaForm)
+        body: JSON.stringify(payload)
       });
     }
     setIsNewDespesaModal(false);
-    setNewDespesaForm({ nome: '', valor: '', vencimento: new Date().toISOString().split('T')[0], categoria: defaultCategoria, forma_pagamento: 'Dinheiro' });
+    setNewDespesaForm({ nome: '', valor: '', vencimento: new Date().toISOString().split('T')[0], categoria: defaultCategoria, forma_pagamento: 'Dinheiro', ja_paga: false });
     fetchData();
   };
 
@@ -1660,7 +1670,10 @@ export default function App() {
       {isNewDespesaModal && (
         <div className="fixed inset-0 bg-black/40 backdrop-blur-sm flex items-center justify-center z-50 p-4">
           <div className="bg-white rounded-xl w-full max-w-md shadow-2xl p-6">
-            <div className="flex justify-between"><h2 className="text-xl font-light">Nova Despesa</h2><button onClick={()=>setIsNewDespesaModal(false)}><X className="w-5 h-5"/></button></div>
+            <div className="flex justify-between">
+              <h2 className="text-xl font-light">{editingDespesaId ? 'Editar Despesa' : 'Nova Despesa'}</h2>
+              <button onClick={()=>setIsNewDespesaModal(false)}><X className="w-5 h-5"/></button>
+            </div>
             <form onSubmit={handleCreateDespesa} className="space-y-4 mt-4">
               <input type="text" placeholder="Nome" value={newDespesaForm.nome} onChange={e => setNewDespesaForm({...newDespesaForm, nome: e.target.value})} className="w-full p-3 border rounded" required />
               <input type="number" placeholder="Valor" value={newDespesaForm.valor} onChange={e => setNewDespesaForm({...newDespesaForm, valor: e.target.value})} className="w-full p-3 border rounded" required />
@@ -1670,6 +1683,17 @@ export default function App() {
                   <option key={c} value={c}>{c}</option>
                 ))}
               </select>
+              {!editingDespesaId && (
+                <label className="flex items-center gap-2.5 p-3 rounded border border-gray-200 bg-gray-50/70 cursor-pointer select-none hover:bg-gray-100/70 transition-colors">
+                  <input
+                    type="checkbox"
+                    checked={Boolean(newDespesaForm.ja_paga)}
+                    onChange={e => setNewDespesaForm({ ...newDespesaForm, ja_paga: e.target.checked })}
+                    className="w-4 h-4 rounded border-gray-300 text-[#7A8B76] accent-[#7A8B76] focus:ring-[#7A8B76] cursor-pointer"
+                  />
+                  <span className="text-sm text-gray-700">Paga</span>
+                </label>
+              )}
               <button type="submit" className={`w-full py-3 text-white ${colors.action} rounded`}>Salvar</button>
             </form>
           </div>
