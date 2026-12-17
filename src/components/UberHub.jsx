@@ -8,6 +8,7 @@ import {
 } from 'recharts';
 import { startOfMonth, endOfMonth, eachDayOfInterval, format, parseISO, isSameDay, startOfWeek, endOfWeek } from 'date-fns';
 import { ptBR } from 'date-fns/locale';
+import ConfirmDeleteModal from './ConfirmDeleteModal';
 
 const isValidMonthStr = (val) => typeof val === 'string' && /^\d{4}-(0[1-9]|1[0-2])$/.test(val);
 
@@ -127,7 +128,7 @@ export default function UberHub({ fetchGlobalData, colors, formatCurrency, globa
   // FORM AND MODAL STATE
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [editingId, setEditingId] = useState(null);
-  const [deleteId, setDeleteId] = useState(null);
+  const [logToDelete, setLogToDelete] = useState(null);
   const [form, setForm] = useState({
     data: getTodayLocalISO(), aplicativo: 'Uber', corridas: '', km: '', km_inicial: '', km_final: '', tempo_online: '00:00',
     valor_bruto: '', combustivel: '', manutencao: '', bonus: '', gorjeta: ''
@@ -471,14 +472,14 @@ export default function UberHub({ fetchGlobalData, colors, formatCurrency, globa
     setIsModalOpen(true);
   };
 
-  const handleDelete = (id) => {
-    setDeleteId(id);
+  const handleDelete = (log) => {
+    setLogToDelete(log);
   };
 
   const confirmDelete = async () => {
-    if(!deleteId) return;
-    await fetch(`/api/uber_logs/${deleteId}`, { method: 'DELETE' });
-    setDeleteId(null);
+    if (!logToDelete?.id) return;
+    await fetch(`/api/uber_logs/${logToDelete.id}`, { method: 'DELETE' });
+    setLogToDelete(null);
     fetchLocalLogs();
     fetchGlobalData();
   };
@@ -1099,8 +1100,8 @@ export default function UberHub({ fetchGlobalData, colors, formatCurrency, globa
                         </p>
                       </div>
                       <div className="flex space-x-1.5 opacity-100 md:opacity-0 md:group-hover:opacity-100 transition-opacity">
-                        <button onClick={() => handleEdit(log)} className="p-2 bg-white border border-gray-200 rounded-lg text-gray-400 hover:text-[#C87941] hover:bg-orange-50 transition-colors"><Edit3 className="w-4 h-4"/></button>
-                        <button onClick={() => handleDelete(log.id)} className="p-2 bg-white border border-gray-200 rounded-lg text-gray-400 hover:text-red-500 hover:bg-red-50 transition-colors"><Trash2 className="w-4 h-4"/></button>
+                        <button onClick={() => handleEdit(log)} title="Editar" className="p-2 bg-white border border-gray-200 rounded-lg text-gray-400 hover:text-[#C87941] hover:bg-orange-50 transition-colors"><Edit3 className="w-4 h-4"/></button>
+                        <button onClick={() => handleDelete(log)} title="Excluir" className="p-2 bg-white border border-gray-200 rounded-lg text-gray-400 hover:text-red-500 hover:bg-red-50 transition-colors"><Trash2 className="w-4 h-4"/></button>
                       </div>
                     </div>
 
@@ -1188,18 +1189,18 @@ export default function UberHub({ fetchGlobalData, colors, formatCurrency, globa
       )}
 
       {/* DELETE MODAL */}
-      {deleteId && (
-        <div className="fixed inset-0 bg-black/60 backdrop-blur-sm flex items-center justify-center z-[60] p-4">
-          <div className="bg-white rounded-2xl w-full max-w-sm p-6 shadow-2xl relative animate-fade-in-up border border-gray-100">
-            <h2 className="text-xl font-light text-gray-800 mb-2">Confirmar Exclusão</h2>
-            <p className="text-sm text-gray-500 mb-6">Tem certeza que deseja excluir esta jornada? Essa ação não pode ser desfeita.</p>
-            <div className="flex gap-3">
-              <button onClick={() => setDeleteId(null)} className="flex-1 py-2.5 border border-gray-200 text-gray-600 rounded-md font-medium hover:bg-gray-50 transition">Cancelar</button>
-              <button onClick={confirmDelete} className="flex-1 py-2.5 bg-red-500 text-white rounded-md font-medium hover:bg-red-600 transition shadow-sm">Excluir</button>
-            </div>
-          </div>
-        </div>
-      )}
+      <ConfirmDeleteModal
+        isOpen={Boolean(logToDelete)}
+        title="Excluir Jornada"
+        itemLabel={
+          logToDelete
+            ? `${logToDelete.aplicativo || 'Uber'} • ${logToDelete.data ? logToDelete.data.split('-').reverse().join('/') : '-'} (${formatCurrency(logToDelete.lucro_liquido)})`
+            : ''
+        }
+        message="Tem certeza que deseja excluir esta jornada? Essa ação não pode ser desfeita."
+        onCancel={() => setLogToDelete(null)}
+        onConfirm={confirmDelete}
+      />
 
       {/* BOX FLUTUANTE PÓS-CADASTRO / EDIÇÃO DE JORNADA (CANTO INFERIOR DIREITO) */}
       {recentToast && (

@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { CreditCard, Plus, Edit3, Trash2, Settings, ArrowRight } from 'lucide-react';
 import { Line } from 'react-chartjs-2';
 import 'chart.js/auto';
+import ConfirmDeleteModal from './ConfirmDeleteModal';
 
 export default function CardsHub({ filterMonth, fetchGlobalData, colors, formatCurrency }) {
   const [cards, setCards] = useState([]);
@@ -20,7 +21,7 @@ export default function CardsHub({ filterMonth, fetchGlobalData, colors, formatC
   const [isInvoiceModalOpen, setIsInvoiceModalOpen] = useState(false);
   
   // Forms
-  const [confirmModal, setConfirmModal] = useState({ isOpen: false, title: '', message: '', onConfirm: null });
+  const [confirmModal, setConfirmModal] = useState({ isOpen: false, title: '', itemLabel: '', message: '', onConfirm: null });
   const [newPurchase, setNewPurchase] = useState({ id: null, description: '', amount: '', purchase_date: '', installments: 1 });
   const [cardForm, setCardForm] = useState({ id: null, name: '', limit_amount: '', closing_day: 10, due_day: 20, color: '#000000' });
 
@@ -127,14 +128,15 @@ export default function CardsHub({ filterMonth, fetchGlobalData, colors, formatC
     fetchCards();
   };
 
-  const handleDeletePurchase = (id) => {
+  const handleDeletePurchase = (item) => {
     setConfirmModal({
       isOpen: true,
       title: 'Excluir Compra',
+      itemLabel: `${item.description} (${formatCurrency(item.installment_amount)})`,
       message: 'Tem certeza que deseja excluir esta compra? O valor será deduzido da sua fatura.',
       onConfirm: async () => {
-        await fetch(`/api/cards/purchases/${id}`, { method: 'DELETE' });
-        setConfirmModal({ isOpen: false, title: '', message: '', onConfirm: null });
+        await fetch(`/api/cards/purchases/${item.id}`, { method: 'DELETE' });
+        setConfirmModal({ isOpen: false, title: '', itemLabel: '', message: '', onConfirm: null });
         fetchInvoice();
         fetchCards();
       }
@@ -167,15 +169,16 @@ export default function CardsHub({ filterMonth, fetchGlobalData, colors, formatC
     fetchCards();
   };
 
-  const handleDeleteCard = (cardId) => {
+  const handleDeleteCard = (card) => {
     setConfirmModal({
       isOpen: true,
       title: 'Excluir Cartão',
+      itemLabel: card.name,
       message: 'Tem certeza que deseja excluir este cartão? Todas as compras e faturas vinculadas serão perdidas.',
       onConfirm: async () => {
-        await fetch(`/api/cards/${cardId}`, { method: 'DELETE' });
-        if(selectedCardId === cardId) setSelectedCardId(null);
-        setConfirmModal({ isOpen: false, title: '', message: '', onConfirm: null });
+        await fetch(`/api/cards/${card.id}`, { method: 'DELETE' });
+        if(selectedCardId === card.id) setSelectedCardId(null);
+        setConfirmModal({ isOpen: false, title: '', itemLabel: '', message: '', onConfirm: null });
         fetchCards();
       }
     });
@@ -224,7 +227,7 @@ export default function CardsHub({ filterMonth, fetchGlobalData, colors, formatC
                   <button onClick={(e) => { e.stopPropagation(); openCardModal(card); }} className="text-gray-400 hover:text-gray-600 transition-colors p-1 bg-white/80 rounded-full shadow-sm">
                     <Edit3 size={14} />
                   </button>
-                  <button onClick={(e) => { e.stopPropagation(); handleDeleteCard(card.id); }} className="text-gray-400 hover:text-red-500 transition-colors p-1 bg-white/80 rounded-full shadow-sm">
+                  <button onClick={(e) => { e.stopPropagation(); handleDeleteCard(card); }} title="Excluir Cartão" className="text-gray-400 hover:text-red-500 transition-colors p-1 bg-white/80 rounded-full shadow-sm">
                     <Trash2 size={14} />
                   </button>
                 </div>
@@ -378,7 +381,7 @@ export default function CardsHub({ filterMonth, fetchGlobalData, colors, formatC
                             <button onClick={() => { setNewPurchase({ id: item.id, description: item.description, amount: (item.installment_amount * item.total_installments).toFixed(2), purchase_date: item.purchase_date, installments: item.total_installments }); setIsPurchaseModalOpen(true); }} className="p-1.5 text-gray-400 hover:text-[#C87941] bg-white rounded shadow-sm border border-gray-100 transition-all hover:scale-110">
                               <Edit3 size={14} />
                             </button>
-                            <button onClick={() => handleDeletePurchase(item.id)} className="p-1.5 text-gray-400 hover:text-red-500 bg-white rounded shadow-sm border border-gray-100 transition-all hover:scale-110">
+                            <button onClick={() => handleDeletePurchase(item)} title="Excluir Compra" className="p-1.5 text-gray-400 hover:text-red-500 bg-white rounded shadow-sm border border-gray-100 transition-all hover:scale-110">
                               <Trash2 size={14} />
                             </button>
                           </div>
@@ -469,29 +472,15 @@ export default function CardsHub({ filterMonth, fetchGlobalData, colors, formatC
         </div>
       )}
 
-      {/* Modal de Confirmação (Substitui window.confirm) */}
-      {confirmModal.isOpen && (
-        <div className="fixed inset-0 bg-black/40 backdrop-blur-sm flex items-center justify-center p-4 z-50">
-          <div className="bg-white rounded-xl w-full max-w-sm shadow-2xl p-6 animate-fade-in text-center">
-            <h3 className="text-lg font-bold text-gray-800 mb-2">{confirmModal.title}</h3>
-            <p className="text-sm text-gray-500 mb-6">{confirmModal.message}</p>
-            <div className="flex gap-3 justify-center">
-              <button 
-                onClick={() => setConfirmModal({ isOpen: false, title: '', message: '', onConfirm: null })}
-                className="px-5 py-2 text-gray-600 bg-gray-100 hover:bg-gray-200 rounded-md font-medium text-sm transition-colors"
-              >
-                Cancelar
-              </button>
-              <button 
-                onClick={confirmModal.onConfirm}
-                className="px-5 py-2 text-white bg-red-500 hover:bg-red-600 rounded-md font-medium text-sm transition-colors shadow-sm"
-              >
-                Sim, excluir
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+      {/* Modal de Confirmação */}
+      <ConfirmDeleteModal
+        isOpen={confirmModal.isOpen}
+        title={confirmModal.title}
+        itemLabel={confirmModal.itemLabel}
+        message={confirmModal.message}
+        onCancel={() => setConfirmModal({ isOpen: false, title: '', itemLabel: '', message: '', onConfirm: null })}
+        onConfirm={confirmModal.onConfirm}
+      />
     </div>
   );
 }

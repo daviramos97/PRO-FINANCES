@@ -8,6 +8,7 @@ import 'chart.js/auto';
 import UberHub from './components/UberHub';
 import CardsHub from './components/CardsHub';
 import ReportsHub from './components/ReportsHub';
+import ConfirmDeleteModal from './components/ConfirmDeleteModal';
 
 export default function App() {
   const [currentPage, setCurrentPage] = useState(() => localStorage.getItem('profinances_currentPage') || 'dashboard');
@@ -121,7 +122,7 @@ export default function App() {
   const [globalPending, setGlobalPending] = useState([]);
   const [cards, setCards] = useState([]);
   const [selectedPayables, setSelectedPayables] = useState([]);
-  const [deleteReceitaId, setDeleteReceitaId] = useState(null);
+  const [deleteConfirm, setDeleteConfirm] = useState(null);
   const [receitas, setReceitas] = useState({ receitas: [], uber_total: 0 });
   const [contasFixas, setContasFixas] = useState([]);
   const [receitasFixas, setReceitasFixas] = useState([]);
@@ -194,8 +195,6 @@ export default function App() {
   const [isEditGoalModalOpen, setIsEditGoalModalOpen] = useState(false);
   const [editGoalValue, setEditGoalValue] = useState('');
 
-  const [isDeleteFixaModalOpen, setIsDeleteFixaModalOpen] = useState(false);
-  const [fixaToDelete, setFixaToDelete] = useState(null);
   const [isExitModalOpen, setIsExitModalOpen] = useState(false);
 
   const fetchData = () => {
@@ -295,9 +294,18 @@ export default function App() {
   // Ações - Despesas
   const [editingDespesaId, setEditingDespesaId] = useState(null);
   
-  const handleDeleteDespesa = async (id) => {
-    await fetch(`/api/despesas/${id}`, { method: 'DELETE' });
-    fetchData();
+  const handleDeleteDespesa = (despesa) => {
+    setDeleteConfirm({
+      title: 'Excluir Conta a Pagar',
+      itemLabel: `${despesa.nome} (${formatCurrency(despesa.valor)})`,
+      message: 'Tem certeza que deseja excluir esta conta? Essa ação não pode ser desfeita.',
+      onConfirm: async () => {
+        await fetch(`/api/despesas/${despesa.id}`, { method: 'DELETE' });
+        setSelectedPayables(prev => prev.filter(item => item !== despesa.id));
+        setDeleteConfirm(null);
+        fetchData();
+      }
+    });
   };
 
   const openPayModal = (despesa) => {
@@ -338,15 +346,24 @@ export default function App() {
     setPagamentosHistory(data);
   };
 
-  const deletePagamento = async (pagamentoId) => {
-    if (!window.confirm("Deseja deletar este pagamento parcial?")) return;
-    await fetch(`/api/despesas/pagamentos/${pagamentoId}`, { method: 'DELETE' });
-    
-    // Atualiza modal
-    const res = await fetch(`/api/despesas/${despesaHistory.id}/pagamentos`);
-    const data = await res.json();
-    setPagamentosHistory(data);
-    fetchData(); // Atualiza dashboard e lista
+  const deletePagamento = (pag) => {
+    const dataFormatada = pag.data_pagamento ? pag.data_pagamento.split('T')[0].split('-').reverse().join('/') : '-';
+    setDeleteConfirm({
+      title: 'Excluir Pagamento Parcial',
+      itemLabel: `${formatCurrency(pag.valor)} • ${dataFormatada}`,
+      message: 'Tem certeza que deseja excluir este pagamento parcial? O saldo da conta será recalculado.',
+      onConfirm: async () => {
+        await fetch(`/api/despesas/pagamentos/${pag.id}`, { method: 'DELETE' });
+        setDeleteConfirm(null);
+        // Atualiza modal
+        if (despesaHistory?.id) {
+          const res = await fetch(`/api/despesas/${despesaHistory.id}/pagamentos`);
+          const data = await res.json();
+          setPagamentosHistory(data);
+        }
+        fetchData(); // Atualiza dashboard e lista
+      }
+    });
   };
 
   const togglePayableSelection = (id) => {
@@ -493,15 +510,17 @@ export default function App() {
     setNewReceitaForm({ nome: '', valor: '', data: new Date().toISOString().split('T')[0] });
     fetchData();
   };
-  const handleDeleteReceita = (id) => {
-    setDeleteReceitaId(id);
-  };
-  
-  const confirmDeleteReceita = async () => {
-    if (!deleteReceitaId) return;
-    await fetch(`/api/receitas/${deleteReceitaId}`, { method: 'DELETE' });
-    setDeleteReceitaId(null);
-    fetchData();
+  const handleDeleteReceita = (receita) => {
+    setDeleteConfirm({
+      title: 'Excluir Receita',
+      itemLabel: `${receita.nome} (${formatCurrency(receita.valor)})`,
+      message: 'Tem certeza que deseja excluir esta receita? Essa ação não pode ser desfeita.',
+      onConfirm: async () => {
+        await fetch(`/api/receitas/${receita.id}`, { method: 'DELETE' });
+        setDeleteConfirm(null);
+        fetchData();
+      }
+    });
   };
 
   // Ações - Fixas
@@ -548,17 +567,17 @@ export default function App() {
     setNewFixaForm({ nome: '', valor_estimado: '', dia_vencimento: '', tipo_valor: 'FIXO', categoria: defaultCategoria, valor_entrada: '' });
     fetchData();
   };
-  const handleDeleteFixa = (id) => {
-    setFixaToDelete(id);
-    setIsDeleteFixaModalOpen(true);
-  };
-
-  const confirmDeleteFixa = async () => {
-    if(!fixaToDelete) return;
-    await fetch(`/api/contas_fixas/${fixaToDelete}`, { method: 'DELETE' });
-    setIsDeleteFixaModalOpen(false);
-    setFixaToDelete(null);
-    fetchData();
+  const handleDeleteFixa = (fixa) => {
+    setDeleteConfirm({
+      title: 'Excluir Conta Fixa',
+      itemLabel: `${fixa.nome} (${formatCurrency(fixa.valor_estimado)})`,
+      message: 'Tem certeza que deseja excluir esta conta? Isso também apagará as projeções pendentes desta conta nos próximos meses. (As contas já pagas serão mantidas no histórico).',
+      onConfirm: async () => {
+        await fetch(`/api/contas_fixas/${fixa.id}`, { method: 'DELETE' });
+        setDeleteConfirm(null);
+        fetchData();
+      }
+    });
   };
 
   // Ações - Receitas Fixas
@@ -622,11 +641,19 @@ export default function App() {
     });
   };
 
-  const handleDeleteReceitaFixa = async (id) => {
-    await fetch(`/api/receitas_fixas/${id}?from_month=${filterMonth}`, { method: 'DELETE' });
-    if (editingReceitaFixaId === id) resetReceitaFixaForm();
-    showToast('Receita fixa removida!');
-    fetchData();
+  const handleDeleteReceitaFixa = (fixa) => {
+    setDeleteConfirm({
+      title: 'Excluir Receita Fixa',
+      itemLabel: `${fixa.nome} (${formatCurrency(fixa.valor)})`,
+      message: 'Tem certeza que deseja excluir esta receita fixa? Os lançamentos a partir do mês atual também serão removidos.',
+      onConfirm: async () => {
+        await fetch(`/api/receitas_fixas/${fixa.id}?from_month=${filterMonth}`, { method: 'DELETE' });
+        if (editingReceitaFixaId === fixa.id) resetReceitaFixaForm();
+        setDeleteConfirm(null);
+        showToast('Receita fixa removida!');
+        fetchData();
+      }
+    });
   };
 
   // Ações - Configurações
@@ -1488,8 +1515,8 @@ export default function App() {
                             )}
                           </td>
                           <td className="py-4 px-6 text-center flex items-center justify-center space-x-2">
-                            <button onClick={() => openEditDespesa(d)} className="text-gray-300 hover:text-[#C87941] transition-colors"><Edit3 className="w-4 h-4 mx-auto" /></button>
-                            <button onClick={() => handleDeleteDespesa(d.id)} className="text-gray-300 hover:text-red-500 transition-colors"><Trash2 className="w-4 h-4 mx-auto" /></button>
+                            <button onClick={() => openEditDespesa(d)} className="text-gray-300 hover:text-[#C87941] transition-colors" title="Editar"><Edit3 className="w-4 h-4 mx-auto" /></button>
+                            <button onClick={() => handleDeleteDespesa(d)} className="text-gray-300 hover:text-red-500 transition-colors" title="Excluir"><Trash2 className="w-4 h-4 mx-auto" /></button>
                           </td>
                         </tr>
                       )
@@ -1540,8 +1567,8 @@ export default function App() {
                         </td>
                         <td className={`py-4 px-6 text-right font-medium ${colors.positive}`}>{formatCurrency(r.valor)}</td>
                         <td className="py-4 px-6 text-center flex items-center justify-center space-x-2">
-                          <button onClick={() => openEditReceita(r)} className="text-gray-300 hover:text-[#C87941] transition-colors"><Edit3 className="w-4 h-4 mx-auto" /></button>
-                          <button onClick={() => handleDeleteReceita(r.id)} className="text-gray-300 hover:text-red-500 transition-colors"><Trash2 className="w-4 h-4 mx-auto" /></button>
+                          <button onClick={() => openEditReceita(r)} className="text-gray-300 hover:text-[#C87941] transition-colors" title="Editar"><Edit3 className="w-4 h-4 mx-auto" /></button>
+                          <button onClick={() => handleDeleteReceita(r)} className="text-gray-300 hover:text-red-500 transition-colors" title="Excluir"><Trash2 className="w-4 h-4 mx-auto" /></button>
                         </td>
                       </tr>
                     ))}
@@ -1582,8 +1609,8 @@ export default function App() {
                         </td>
                         <td className="py-4 px-6 text-right font-medium text-gray-800">{formatCurrency(fixa.valor_estimado)}</td>
                         <td className="py-4 px-6 text-center flex items-center justify-center space-x-2">
-                          <button onClick={() => openEditFixa(fixa)} className="text-gray-300 hover:text-[#C87941] transition-colors"><Edit3 className="w-4 h-4 mx-auto" /></button>
-                          <button onClick={() => handleDeleteFixa(fixa.id)} className="text-gray-300 hover:text-red-500 transition-colors"><Trash2 className="w-4 h-4 mx-auto" /></button>
+                          <button onClick={() => openEditFixa(fixa)} className="text-gray-300 hover:text-[#C87941] transition-colors" title="Editar"><Edit3 className="w-4 h-4 mx-auto" /></button>
+                          <button onClick={() => handleDeleteFixa(fixa)} className="text-gray-300 hover:text-red-500 transition-colors" title="Excluir"><Trash2 className="w-4 h-4 mx-auto" /></button>
                         </td>
                       </tr>
                     ))}
@@ -1644,7 +1671,7 @@ export default function App() {
                       <span className="text-sm font-bold text-gray-700">{formatCurrency(pag.valor)}</span>
                       <span className="text-xs text-gray-500">{pag.data_pagamento.split('T')[0].split('-').reverse().join('/')}</span>
                     </div>
-                    <button onClick={() => deletePagamento(pag.id)} title="Excluir Pagamento" className="text-red-400 hover:text-red-600 p-1"><Trash2 className="w-4 h-4" /></button>
+                    <button onClick={() => deletePagamento(pag)} title="Excluir Pagamento" className="text-red-400 hover:text-red-600 p-1"><Trash2 className="w-4 h-4" /></button>
                   </div>
                 ))}
               </div>
@@ -1764,20 +1791,6 @@ export default function App() {
               )}
               <button type="submit" className={`w-full py-3 text-white ${colors.action} rounded`}>Salvar</button>
             </form>
-          </div>
-        </div>
-      )}
-      {isDeleteFixaModalOpen && (
-        <div className="fixed inset-0 bg-black/40 backdrop-blur-sm flex items-center justify-center z-50 p-4">
-          <div className="bg-white rounded-xl w-full max-w-sm shadow-2xl p-6 animate-fade-in-up">
-            <h2 className="text-xl font-light text-gray-800 mb-2">Excluir Conta Fixa</h2>
-            <p className="text-sm text-gray-500 mb-6">
-              Tem certeza que deseja excluir esta conta? Isso também apagará as projeções pendentes desta conta nos próximos meses. (As contas já pagas serão mantidas no histórico).
-            </p>
-            <div className="flex gap-3">
-              <button onClick={() => { setIsDeleteFixaModalOpen(false); setFixaToDelete(null); }} className="flex-1 py-3 bg-gray-100 text-gray-700 rounded-md font-medium hover:bg-gray-200 transition">Cancelar</button>
-              <button onClick={confirmDeleteFixa} className="flex-1 py-3 bg-red-500 text-white rounded-md font-medium hover:bg-red-600 transition">Excluir</button>
-            </div>
           </div>
         </div>
       )}
@@ -1933,7 +1946,7 @@ export default function App() {
                                   <button type="button" onClick={() => handleEditReceitaFixa(fixa)} className="text-gray-400 hover:text-[#C87941] transition-colors" title="Editar">
                                     <Edit3 className="w-4 h-4" />
                                   </button>
-                                  <button type="button" onClick={() => handleDeleteReceitaFixa(fixa.id)} className="text-gray-400 hover:text-red-500 transition-colors" title="Excluir">
+                                  <button type="button" onClick={() => handleDeleteReceitaFixa(fixa)} className="text-gray-400 hover:text-red-500 transition-colors" title="Excluir">
                                     <Trash2 className="w-4 h-4" />
                                   </button>
                                 </div>
@@ -2026,18 +2039,14 @@ export default function App() {
           </div>
         </div>
       )}
-      {deleteReceitaId && (
-        <div className="fixed inset-0 bg-black/60 backdrop-blur-sm flex items-center justify-center z-[60] p-4">
-          <div className="bg-white rounded-2xl w-full max-w-sm p-6 shadow-2xl relative animate-fade-in-up border border-gray-100">
-            <h2 className="text-xl font-light text-gray-800 mb-2">Confirmar Exclusão</h2>
-            <p className="text-sm text-gray-500 mb-6">Tem certeza que deseja excluir esta receita? Essa ação não pode ser desfeita.</p>
-            <div className="flex gap-3">
-              <button onClick={() => setDeleteReceitaId(null)} className="flex-1 py-2.5 border border-gray-200 text-gray-600 rounded-md font-medium hover:bg-gray-50 transition">Cancelar</button>
-              <button onClick={confirmDeleteReceita} className="flex-1 py-2.5 bg-red-500 text-white rounded-md font-medium hover:bg-red-600 transition shadow-sm">Excluir</button>
-            </div>
-          </div>
-        </div>
-      )}
+      <ConfirmDeleteModal
+        isOpen={Boolean(deleteConfirm)}
+        title={deleteConfirm?.title}
+        itemLabel={deleteConfirm?.itemLabel}
+        message={deleteConfirm?.message}
+        onCancel={() => setDeleteConfirm(null)}
+        onConfirm={deleteConfirm?.onConfirm}
+      />
 
       {isExitModalOpen && (
         <div className="fixed inset-0 bg-black/60 backdrop-blur-sm flex items-center justify-center z-[60] p-4">
